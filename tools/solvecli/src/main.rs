@@ -396,15 +396,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     if let Some(calib_out) = &cli.calibrate_out {
         let mut session = solver_of(None)?.new_calibration_session()?;
         for path in &cli.images {
-            let dyn_img = image::open(path)?;
-            let gray = dyn_img.to_luma32f();
-            let (w, h) = (gray.width(), gray.height());
-            let frame = Frame {
-                width: w,
-                height: h,
-                row_stride_bytes: None,
-                pixels: PixelData::LumaF32(gray.into_raw()),
-            };
+            let (frame, _) = load_frame(path)?;
             let mut o = SolveOptions::new(cli.fov.unwrap_or(70.0));
             o.fov_max_error_deg = Some(8.0);
             o.extraction = cli_profile(&cli);

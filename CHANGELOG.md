@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+1. **solvecli calibrates from FITS frames.** `--calibrate-out` read its frames with the raster
+   decoder, so a FITS frame stopped it with "Unsupported … fits". It now reads them like the
+   solving path does: FITS, XISF, PNG, JPEG and TIFF.
+
 ## 2026-10-08 — v0.7.2
 
 1. **A FOV hint narrower than every tier goes first to the sweep rungs that reach it.** An

@@ -14,7 +14,8 @@
 use crate::outcome::{SolveOutcome, SolveStatus};
 use crate::search::{self, Pass};
 use crate::solver::{
-    db_range_ladder, pass_config, range_rungs_reaching, with_focal_hint, ExtractCache,
+    db_range_ladder, pass_config, range_rungs_reaching, ultra_wide_reach, with_focal_hint,
+    ExtractCache,
 };
 use crate::{CoreError, FovPreset, Frame, Result, Solver};
 use serde::{Deserialize, Serialize};
@@ -676,7 +677,8 @@ fn nearest(spans: &[(f32, f32)], fov: f32) -> usize {
 ///    every tier covering it, closest-centred first. A rung no tier covers takes, in its
 ///    place, the rungs of a tier's own range sweep that reach it (`range_rungs_reaching`):
 ///    an upright 0.72° frame goes first to the 1–2.5° tier's 1° ± 0.5° rung, instead of
-///    after the wide tier's ladder and every sweep;
+///    after the wide tier's ladder and every sweep. An ultra-wide rung above every tier goes
+///    to the widest tier when it reaches that far (`ultra_wide_reach`), as if covered;
 /// 2. Fill-in: tiers no rung was routed to in step 1 sweep their own range
 ///    (`db_range_ladder`), **to themselves only**; otherwise each narrow tier would re-sweep
 ///    the wide ones. A tier that only lent rungs in step 1 still sweeps the rest, so those
@@ -690,8 +692,12 @@ fn plan(spans: &[(f32, f32)], hints: &[FovPreset]) -> Vec<(usize, FovPreset)> {
             .any(|(t, q)| *t == ti && (q.fov_deg - fov).abs() < 0.01 * fov.max(1.0))
     };
     let mut routed = vec![false; spans.len()];
+    let widest = (0..spans.len()).max_by(|&a, &b| spans[a].1.total_cmp(&spans[b].1));
     for hp in hints {
-        let cands = covering(spans, hp.fov_deg);
+        let mut cands = covering(spans, hp.fov_deg);
+        if cands.is_empty() {
+            cands.extend(widest.filter(|&i| ultra_wide_reach(spans[i].1, hp.fov_deg)));
+        }
         if cands.is_empty() {
             for (i, s) in spans.iter().enumerate() {
                 for r in range_rungs_reaching(s.0, s.1, hp.fov_deg) {
@@ -770,6 +776,27 @@ mod tests {
                 "step {p:?} outside tier {i} span"
             );
         }
+    }
+
+    /// An ultra-wide hint (106°, a 13 mm-equivalent lens across 4:3) is above every tier's
+    /// tolerance but goes first to the wide tier, which solves it; narrow tiers never get it.
+    #[test]
+    fn ultra_wide_hint_goes_first_to_the_wide_tier() {
+        let spans = [(10.0, 80.0), (5.0, 10.0), (2.5, 5.0), (1.0, 2.5)];
+        let mut hints = vec![crate::solver::hint_preset(106.0)];
+        hints.extend(crate::aspect_ladder(4032, 3024));
+        let steps = plan(&spans, &hints);
+        assert_eq!((steps[0].0, steps[0].1.fov_deg), (0, 106.0));
+        assert!(steps
+            .iter()
+            .all(|(i, p)| *i == 0 || p.fov_deg <= spans[*i].1 * 1.25));
+        // Without the wide tier, nothing reaches it and the narrow tiers sweep as before
+        let key =
+            |v: Vec<(usize, FovPreset)>| v.iter().map(|(i, p)| (*i, p.fov_deg)).collect::<Vec<_>>();
+        assert_eq!(
+            key(plan(&spans[1..], &hints)),
+            key(plan(&spans[1..], &hints[1..]))
+        );
     }
 
     /// A header hint inside a narrow tier routes there directly, without sweeping the wide tier first.

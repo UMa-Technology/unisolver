@@ -438,9 +438,14 @@ Routing (no configuration needed; the same rules as the single-database ladder):
   that no tier covers goes to the rungs of a tier's own range sweep that reach it, before the
   ladder: an upright 1080×1920 frame at 250 mm with 2.9 µm pixels (0.72° across, below the
   1–2.5° tier's 0.8°) starts at that tier's 1° ± 0.5° rung, and the tier still sweeps the rest
-  of its range later (section 4, "Mobile apps").
+  of its range later (section 4, "Mobile apps"). A hint wider than every tier, up to 120°,
+  goes to the widest tier when it is within 1.5× of that tier's maximum: an ultra-wide (0.5×)
+  phone lens of 13 mm equivalent spans 106° across a landscape 4:3 frame, and the 10–80° tier
+  solves it from that hint.
 - Without a hint: the aspect ladder on the wide tier, then each narrow tier sweeps its own
   range. Tolerance is [0.8×min, 1.25×max], so adjacent tiers meet and edge frames try both.
+  The ladder's last rung is an ultra-wide lens (105° landscape, 88° upright), so such photos
+  solve without EXIF too, after the main-camera rungs have failed.
 - With a calibrated camera (`base.camera`) or a tracking hint the FOV is known: **no
   ladder**, only tiers covering it.
 - Extraction runs once and is reused across tiers (`res.extractCount`): a 26 Mpx frame

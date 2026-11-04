@@ -840,13 +840,22 @@ pub(crate) fn range_rungs_reaching(
     v
 }
 
+/// Ultra-wide lenses (12–14 mm equivalent) span 100–120° across a 4:3 frame, above every
+/// database's range tolerance, yet the 10–80° database solves them from a close FOV (a 103°
+/// frame from rungs at 100° and 110°, not 95° or 115°). So a rung there is still tried on a
+/// database whose maximum it is within 1.5× of, which only the wide one is.
+pub(crate) fn ultra_wide_reach(max_fov_deg: f32, fov_deg: f32) -> bool {
+    fov_deg > 100.0 && fov_deg <= 120.0 && fov_deg <= max_fov_deg * 1.5
+}
+
 /// The rungs one database tries for `presets`. Rungs outside its range always fail (pattern
 /// scales are not in it) and each burns a full timeout on large databases (70/55/42° against a
 /// 2.5–12° database: three rungs × 4 s wasted), so they are clamped to the range (with
 /// tolerance: edge frames can solve from neighbouring scales). A rung outside it that the range
 /// sweep reaches takes those sweep rungs in its place, so a header hint just below the range is
 /// tried first rather than last. When no rung was in range, the prior ladder does not match the
-/// database at all, and the database's own range is swept (after any rungs moved up).
+/// database at all, and the database's own range is swept (after any rungs moved up). An
+/// ultra-wide rung above the range stays where it is (`ultra_wide_reach`).
 pub(crate) fn rungs_for_database(
     presets: &[FovPreset],
     min_fov_deg: f32,
@@ -855,7 +864,7 @@ pub(crate) fn rungs_for_database(
     let in_range = |p: &FovPreset| (min_fov_deg * 0.8..=max_fov_deg * 1.25).contains(&p.fov_deg);
     let mut out: Vec<FovPreset> = Vec::new();
     for p in presets {
-        if in_range(p) {
+        if in_range(p) || ultra_wide_reach(max_fov_deg, p.fov_deg) {
             out.push(*p);
         } else {
             for r in range_rungs_reaching(min_fov_deg, max_fov_deg, p.fov_deg) {
@@ -876,7 +885,8 @@ pub(crate) fn rungs_for_database(
 }
 
 /// Aspect-aware default FOV ladder (rungs validated on 47 phone frames; shared by the
-/// CLI and Flutter). Landscape tries main-camera horizontal spans first, portrait the short side.
+/// CLI and Flutter). Landscape tries main-camera horizontal spans first, portrait the short side;
+/// the last rung is an ultra-wide (0.5×) lens across the same side.
 pub fn aspect_ladder(width: u32, height: u32) -> Vec<FovPreset> {
     let landscape = width >= height;
     let mut v = if landscape {
@@ -920,6 +930,17 @@ pub fn aspect_ladder(width: u32, height: u32) -> Vec<FovPreset> {
             max_error_deg: 3.5,
         },
     ]);
+    v.push(if landscape {
+        FovPreset {
+            fov_deg: 105.0,
+            max_error_deg: 10.0,
+        }
+    } else {
+        FovPreset {
+            fov_deg: 88.0,
+            max_error_deg: 8.0,
+        }
+    });
     v
 }
 
@@ -1026,6 +1047,10 @@ mod tests {
             rungs_of(&rungs_for_database(&phone, 10.0, 80.0)),
             rungs_of(&phone)
         );
+        // An ultra-wide hint above the wide range stays first; narrow ranges drop it
+        let ultra = ladder_after_hints(&[hint_preset(106.0)], &phone);
+        assert_eq!(rungs_of(&rungs_for_database(&ultra, 10.0, 80.0))[0], 106.0);
+        assert!(!rungs_of(&rungs_for_database(&ultra, 5.0, 10.0)).contains(&106.0));
         assert_eq!(
             rungs_of(&rungs_for_database(&phone, 1.0, 2.5)),
             rungs_of(&db_range_ladder(1.0, 2.5))

@@ -5,6 +5,15 @@
 1. **solvecli calibrates from FITS frames.** `--calibrate-out` read its frames with the raster
    decoder, so a FITS frame stopped it with "Unsupported … fits". It now reads them like the
    solving path does: FITS, XISF, PNG, JPEG and TIFF.
+2. **Ultra-wide phone photos solve.** A 0.5× lens of 13 mm equivalent spans 106° across a
+   landscape 4:3 frame. That is above the wide tier's 100° tolerance, so the EXIF hint was
+   dropped and the photo failed, although the 10–80° tier solves it from that hint (a 103°
+   frame from hints at 100° and 110°). A hint from 100° to 120° now goes to the widest tier
+   when it is within 1.5× of that tier's maximum, in a pool and on a single database. The phone
+   ladder also ends with an ultra-wide rung (105° landscape, 88° upright), so such photos solve
+   without EXIF: landscape and upright versions of a 0.5× photo now solve in 74–216 ms with
+   EXIF and 1.3–1.4 s without. The 59 phone photos solve as before (55/59) in the same times.
+   A photo that does not solve fails about 0.5 s later, after the extra rung.
 
 ## 2026-10-08 — v0.7.2
 

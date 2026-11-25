@@ -104,6 +104,22 @@ impl Tally {
         self.last = Some(out);
         ok
     }
+
+    /// Records an attempt of a fallback (the centre's solve): it replaces the last outcome
+    /// only when it solved, so a failure still reports the whole frame's own attempt
+    fn record_fallback(&mut self, info: &TierInfo, fov_deg: f32, out: SolveOutcome) -> bool {
+        if matches!(out.status, SolveStatus::Ok) || self.last.is_none() {
+            return self.record(info, fov_deg, out);
+        }
+        self.attempts.push(PoolAttempt {
+            db: info.name.clone(),
+            kind: info.kind,
+            fov_deg,
+            status: out.status,
+            solve_ms: out.timing.solve_ms,
+        });
+        false
+    }
 }
 
 struct Tier {
@@ -462,9 +478,9 @@ impl SolverPool {
                 let cfg = pass_config(&o, w, h, pass)?;
                 let ext = cache.get(frame, &o.extraction.resolve(), &self.rayon)?;
                 let refine = crate::solver::Refine::from_opts(&o);
-                let (mut out, _) =
-                    tier.solver
-                        .solve_extracted(ext.pick(&o, w), &cfg, w, h, t_total, refine)?;
+                let (mut out, _) = tier
+                    .solver
+                    .solve_picked(&ext, &o, &cfg, w, h, t_total, refine)?;
 
                 // Profile retry, as in the single-database ladder: once per step, only on
                 // TooFew (NoMatch more likely means a wrong FOV); tracking and Custom never retry.
@@ -475,14 +491,9 @@ impl SolverPool {
                 {
                     if let Some(alt) = o.extraction.alternate() {
                         let ext2 = cache.get(frame, &alt.resolve(), &self.rayon)?;
-                        let (out2, _) = tier.solver.solve_extracted(
-                            ext2.pick(&o, w),
-                            &cfg,
-                            w,
-                            h,
-                            t_total,
-                            refine,
-                        )?;
+                        let (out2, _) = tier
+                            .solver
+                            .solve_picked(&ext2, &o, &cfg, w, h, t_total, refine)?;
                         if matches!(out2.status, SolveStatus::Ok) {
                             out = out2;
                         }
@@ -491,6 +502,24 @@ impl SolverPool {
                     }
                 }
                 Ok(tally.record(&tier.info, o.fov_estimate_deg, out))
+            })?;
+        }
+
+        // Wide frames whose edges the lens bends: the centre's solve, carried over the whole
+        // frame (see `center`). Blind solves of an unknown FOV only.
+        if tally.db.is_none() && known_fov(base, w).is_none() && crate::center::applies(base) {
+            let rungs: Vec<(usize, crate::center::Rung)> = crate::center::rungs(&ladder, w, h)
+                .into_iter()
+                .filter_map(|r| covering(&spans, r.crop.fov_deg).first().map(|&ti| (ti, r)))
+                .collect();
+            let passes = search::schedule(rungs.len(), base.timeout_ms, base.thorough, false);
+            search::run(&passes, |pass, first| {
+                let (ti, r) = &rungs[pass.rung];
+                let tier = &self.tiers[*ti];
+                let out = tier
+                    .solver
+                    .solve_centre(frame, base, r, pass, first, &mut cache, t_total)?;
+                Ok(tally.record_fallback(&tier.info, r.full.fov_deg, out))
             })?;
         }
 

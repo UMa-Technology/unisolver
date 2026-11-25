@@ -394,6 +394,21 @@ matched, which reach further into the corners: `solution.lensFitted` says so, an
 With a fitted lens, `fov` is the lens's paraxial field of view, a few tenths of a degree away
 from a pinhole's.
 
+Some wide lenses bend far more than that. A 1920×1080 meteor camera spans 86° across where a
+pinhole of its centre gives 68°, and puts stars 640 px from the centre 55 px inside where the
+pinhole does; its corners lie about 47° off axis. The pinhole pattern match finds no pattern
+on such a frame. When the ladder fails on the whole frame, its rungs of 50° or wider solve the
+frame's centre instead (28° across at each rung's scale, from the same detections), and that
+solve is carried over the frame: tracking under a tight match radius, then a lens (focal
+length, k1, k2) grown outward from the centre until it reaches the corners. A wide solve of the
+whole frame whose stars scatter by more than 3 px without a fitted lens is carried over the
+same way. `solution.lensFitted` is then true and `wcs.camera` maps every pixel, the corners
+included, so a grid of `wcsPixelsToSky` points over the frame follows the lens. On 44 frames
+of that camera 43 solve (2 did before), each fitting its stars to about a pixel over the
+frame; a wide frame that still does not solve fails about 0.6 s later. It needs no FOV and no
+crop from the caller and is on by default (Rust `SolveOptions::solve_centre`; the plugin and the
+C library always do it).
+
 Together they add 10–20 ms to a wide solve. On 38 phone photos, the stars matched with and
 without them sat 2.7 px from their catalog positions on average without either, 2.1 px with
 the scale refined and 1.2 px with both (26 of the 32 fitted lenses took k2), and no photo got

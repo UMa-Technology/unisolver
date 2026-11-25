@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+1. **Wide meteor and security cameras solve, with a lens fitted over the whole frame.** A
+   1920×1080 meteor camera spans 86° across where a pinhole of its centre gives 68°: its barrel
+   puts Betelgeuse 55 px inside where that pinhole puts it, 640 px from the centre. The pinhole
+   pattern match found no pattern on 42 of 44 of its frames, and the 2 it solved matched faint
+   detections by chance (1030″ rms) while the edges lay up to 150 px off. When the full-frame
+   ladder fails now, its rungs of 50° or wider solve the frame's centre (28° across at each
+   rung's scale) from the same detections. That solve is carried over the frame by tracking
+   under a match radius tightened to 4 px, and a lens (focal length, k1, k2) is grown outward
+   from the centre 100 px at a time, pairing catalog stars with detections within 6 px. A wide
+   solve of the whole frame whose stars scatter by more than 3 px without a fitted lens is
+   carried over the same way. On the 44 frames: 2 → 43 solved, 0 → 43 with a lens, median rms
+   1063″ → 152″ (about a pixel). On five frames checked, 570–750 catalog stars fall within 3 px
+   of an independent detection, out to 900 px from the centre (about 100, all near the centre,
+   before the lens was grown), and their lenses agree within 0.1% in focal length, 2% in k1 and
+   5% in k2. The phone, stacked and FITS/XISF regression sets solve as before (44/47, 12/13,
+   19/25, 6/6) in the same places, except one phone photo that had matched by chance at 957″
+   and now fits a lens at 99″ (0.09° away). A wide frame that still does not solve fails about
+   0.6 s later. `SolveOptions::solve_centre` (default on) and solvecli's `--no-centre` turn the
+   centre's solve off.
+
 ## 2026-11-05 — v0.7.3
 
 1. **solvecli calibrates from FITS frames.** `--calibrate-out` read its frames with the raster

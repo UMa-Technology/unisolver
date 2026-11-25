@@ -697,3 +697,82 @@ fn wide_frames_fit_k2_when_the_lens_needs_it() {
         corner(k1, k2)
     );
 }
+
+/// A wide security or meteor camera: 68° across by a pinhole of its centre, with the barrel of
+/// the real one (k1 −2.6e−7, k2 5.4e−14 px: stars 640 px out land 9% inside). The full-frame
+/// ladder finds no pattern; its centre solves, and the lens grown outward from there recovers
+/// the distortion and places stars to about a pixel over the frame. Without the fallback it
+/// fails, and the pool takes the same path.
+#[test]
+fn wide_bent_frames_solve_from_their_centre() {
+    let (w, h) = (1920, 1080);
+    let (k1, k2) = (-2.6e-7f32, 5.4e-14f32);
+    let q = synth::look_at(120.0, 25.0, 10.0);
+    let img = synth::render(
+        synth::test_db().star_catalog.stars(),
+        &q,
+        68.0,
+        w,
+        h,
+        &synth::RenderParams {
+            k1,
+            k2,
+            ..Default::default()
+        },
+        5,
+    );
+    let frame = frame_from(img, w, h);
+    let ladder = aspect_ladder(w, h);
+    let solver = Solver::from_file(&write_test_db()).unwrap();
+    let base = SolveOptions::new(70.0);
+
+    let (out, attempts) = solver
+        .solve_with_fov_presets(&frame, &base, &ladder)
+        .unwrap();
+    let g = out.solution.expect("solved from the centre");
+    assert!(g.lens_fitted, "{attempts:?}");
+    assert!(
+        synth::radec_err_arcmin(g.ra_deg, g.dec_deg, &q) < 3.0,
+        "pointing off by {}′",
+        synth::radec_err_arcmin(g.ra_deg, g.dec_deg, &q)
+    );
+    match g.wcs.camera.distortion {
+        DistortionParams::Radial {
+            k1: got1, k2: got2, ..
+        } => {
+            assert!((got1 / k1 as f64 - 1.0).abs() < 0.2, "k1 {got1:e}");
+            assert!((got2 / k2 as f64 - 1.0).abs() < 0.5, "k2 {got2:e}");
+        }
+        ref d => panic!("{d:?}"),
+    }
+    // Every pixel maps to the sky and back, the corners included
+    for (x, y) in [
+        (0.0, 0.0),
+        (1919.0, 0.0),
+        (0.0, 1079.0),
+        (1919.0, 1079.0),
+        (960.0, 540.0),
+    ] {
+        let (ra, dec) = g.wcs.pixel_to_world(x, y);
+        let (bx, by) = g.wcs.world_to_pixel(ra, dec).expect("in front");
+        assert!((bx - x).hypot(by - y) < 0.5, "({x},{y}) -> ({bx},{by})");
+    }
+    // Catalog stars land where they were rendered: the solve's own residual stays near a pixel
+    assert!(
+        g.rmse_arcsec as f64 / g.wcs.scale_arcsec_per_px() < 1.5,
+        "rmse {}″",
+        g.rmse_arcsec
+    );
+
+    let mut off = base.clone();
+    off.solve_centre = false;
+    let (plain, _) = solver
+        .solve_with_fov_presets(&frame, &off, &ladder)
+        .unwrap();
+    assert!(plain.solution.is_none_or(|p| !p.lens_fitted));
+
+    let mut pool = SolverPool::new().unwrap();
+    pool.register(&write_test_db()).unwrap();
+    let r = pool.solve_auto(&frame, &base, &ladder).unwrap();
+    assert!(r.outcome.solution.expect("pool solved").lens_fitted);
+}

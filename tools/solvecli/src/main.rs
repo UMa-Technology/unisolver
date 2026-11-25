@@ -50,6 +50,10 @@ struct Cli {
     /// over the frame
     #[arg(long)]
     no_spread: bool,
+    /// Wide frames that fail on the whole frame: do not solve their centre and carry that solve
+    /// over the frame with a lens grown from it
+    #[arg(long)]
+    no_centre: bool,
     /// Calibration: feed every image to a CalibrationSession, fit radial distortion, write the camera JSON
     #[arg(long)]
     calibrate_out: Option<PathBuf>,
@@ -452,6 +456,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         base.fit_lens = !cli.no_fit_lens;
         base.refine_scale = !cli.no_refine_scale;
         base.spread_wide = !cli.no_spread;
+        base.solve_centre = !cli.no_centre;
 
         // Observation time and place: the command line first, then the header (FITS/XISF time,
         // EXIF time with its zone and GPS position), as the library's file entries do

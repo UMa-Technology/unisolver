@@ -92,6 +92,7 @@ pub(crate) fn track(
         hint_uncertainty_rad: 1f32.to_radians(),
         strict_hint: false,
         match_threshold: cfg.match_threshold,
+        match_radius: cfg.match_radius,
         solve_timeout_ms: cfg.solve_timeout_ms,
         observer_velocity_km_s: cfg.observer_velocity_km_s,
         pattern_checking_stars: cfg.pattern_checking_stars,
@@ -238,7 +239,7 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 
 /// Inverse of a small symmetric positive-definite matrix (Gauss–Jordan); None when a pivot
 /// all but vanishes against its diagonal entry (a degenerate star layout)
-fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+pub(crate) fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
     let n = a.len();
     let mut m = a.to_vec();
     let mut inv: Vec<Vec<f64>> = (0..n)

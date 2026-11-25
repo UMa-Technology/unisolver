@@ -177,6 +177,13 @@ pub struct SolveOptions {
     /// Narrower fields, tracking and the narrow-field engine keep the brightest. Default on.
     #[serde(default = "default_true")]
     pub spread_wide: bool,
+    /// Blind solves of wide frames only (ladder rungs of 50° or more, no `camera`, no tracking
+    /// hint): when the whole frame fails, solve its centre (about 28° across) from the same
+    /// detections, then carry that solve over the whole frame and fit the lens to its stars.
+    /// Wide security and meteor cameras bend their edges too far for the full-frame match.
+    /// Frames that solve on the whole frame never take it. Default on.
+    #[serde(default = "default_true")]
+    pub solve_centre: bool,
     /// Pools with the narrow-field engine only: approximate pointing (a mount's position). File
     /// entries fill it from the header's RA/Dec when it is None. The tetra3 tiers never use it,
     /// and it changes no routing.
@@ -233,6 +240,7 @@ impl SolveOptions {
             fit_lens: true,
             refine_scale: true,
             spread_wide: true,
+            solve_centre: true,
             match_threshold: 1e-5,
             timeout_ms: Some(5000),
             observation_unix_ms: None,
@@ -462,14 +470,28 @@ impl Solver {
         refine: Refine,
     ) -> Result<SolveInner> {
         let e = extract_frame(frame, extraction, &self.pool)?;
-        self.solve_extracted(
-            e.pick(opts, frame.width),
-            cfg,
-            frame.width,
-            frame.height,
-            t_total,
-            refine,
-        )
+        self.solve_picked(&e, opts, cfg, frame.width, frame.height, t_total, refine)
+    }
+
+    /// Solves from the list of `extraction` that `opts` takes (`Extraction::pick`), as
+    /// [`Self::solve_extracted`]; a wide solve whose lens bends further than `lens` can fit is
+    /// then carried over the frame again with a lens grown from its centre (`center::regrow`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_picked(
+        &self,
+        extraction: &Extraction,
+        opts: &SolveOptions,
+        cfg: &SolveConfig,
+        w: u32,
+        h: u32,
+        t_total: Instant,
+        refine: Refine,
+    ) -> Result<SolveInner> {
+        let picked = extraction.pick(opts, w);
+        let inner = self.solve_extracted(picked, cfg, w, h, t_total, refine)?;
+        Ok(crate::center::regrow(
+            &self.db, inner, extraction, picked, cfg, w, h, refine, t_total,
+        ))
     }
 
     /// Solves once from already-extracted centroids. **Extraction does not depend on the
@@ -568,7 +590,7 @@ pub(crate) struct Extracted {
 }
 
 impl Extracted {
-    fn new(centroids: Vec<tetra3::Centroid>, w: u32, h: u32, extract_ms: f32) -> Self {
+    pub(crate) fn new(centroids: Vec<tetra3::Centroid>, w: u32, h: u32, extract_ms: f32) -> Self {
         let topleft: Vec<CentroidOut> = centroids
             .iter()
             .map(|c| {
@@ -598,6 +620,9 @@ pub(crate) struct Extraction {
     pub brightest: Extracted,
     /// None for the fast extraction, which only tracking uses
     pub spread: Option<Extracted>,
+    /// Every detection (centre origin, brightest first), for the centre's solve (`center`);
+    /// None for the fast extraction
+    pub all: Option<Vec<tetra3::Centroid>>,
 }
 
 impl Extraction {
@@ -668,7 +693,10 @@ pub(crate) fn extract_frame(
     extraction: &ExtractionOptions,
     rayon_pool: &rayon::ThreadPool,
 ) -> Result<Extraction> {
-    type Lists = (Vec<tetra3::Centroid>, Option<Vec<tetra3::Centroid>>);
+    type Lists = (
+        Vec<tetra3::Centroid>,
+        Option<(Vec<tetra3::Centroid>, Vec<tetra3::Centroid>)>,
+    );
     let (w, h) = (frame.width, frame.height);
     let t_ex = Instant::now();
     let (brightest, spread) = rayon_pool.install(|| -> Result<Lists> {
@@ -699,7 +727,7 @@ pub(crate) fn extract_frame(
                         (all[..all.len().min(*max_centroids)].to_vec(), all)
                     };
                 let spread = crate::spread::select(&all, w, h, *max_centroids);
-                (brightest, Some(spread))
+                (brightest, Some((spread, all)))
             }
             ExtractionOptions::Fast {
                 sigma_threshold,
@@ -721,9 +749,11 @@ pub(crate) fn extract_frame(
         })
     })?;
     let extract_ms = t_ex.elapsed().as_secs_f32() * 1000.0;
+    let (spread, all) = spread.unzip();
     Ok(Extraction {
         brightest: Extracted::new(brightest, w, h, extract_ms),
         spread: spread.map(|s| Extracted::new(s, w, h, extract_ms)),
+        all,
     })
 }
 
@@ -746,8 +776,8 @@ impl Solver {
         }
         // Clamped to the database's range, see `rungs_for_database`
         let props = self.properties();
-        let presets = with_focal_hint(base, frame.width, frame.height, presets);
-        let presets = rungs_for_database(&presets, props.min_fov_deg, props.max_fov_deg);
+        let hinted = with_focal_hint(base, frame.width, frame.height, presets);
+        let presets = rungs_for_database(&hinted, props.min_fov_deg, props.max_fov_deg);
         let informed = first_rung_informed(&presets, frame.width, frame.height);
         // Staged search over the rungs (see `search`), extracting once
         let t_total = Instant::now();
@@ -766,8 +796,7 @@ impl Solver {
             let cfg = pass_config(&o, w, h, pass)?;
             let ext = cache.get(frame, &o.extraction.resolve(), &self.pool)?;
             let refine = Refine::from_opts(&o);
-            let (mut out, _) =
-                self.solve_extracted(ext.pick(&o, w), &cfg, w, h, t_total, refine)?;
+            let (mut out, _) = self.solve_picked(&ext, &o, &cfg, w, h, t_total, refine)?;
             // Profile retry, once per rung and only on TooFew: inside a ladder NoMatch more
             // likely means a wrong FOV
             if first
@@ -777,8 +806,7 @@ impl Solver {
             {
                 if let Some(alt) = o.extraction.alternate() {
                     let ext2 = cache.get(frame, &alt.resolve(), &self.pool)?;
-                    let (out2, _) =
-                        self.solve_extracted(ext2.pick(&o, w), &cfg, w, h, t_total, refine)?;
+                    let (out2, _) = self.solve_picked(&ext2, &o, &cfg, w, h, t_total, refine)?;
                     if matches!(out2.status, SolveStatus::Ok) {
                         out = out2;
                     }
@@ -795,9 +823,94 @@ impl Solver {
             last = Some(out);
             Ok(ok)
         })?;
+        if !last
+            .as_ref()
+            .is_some_and(|o| matches!(o.status, SolveStatus::Ok))
+            && crate::center::applies(base)
+        {
+            // From the ladder before its clamp to the database: a 70° rung beyond its range
+            // still has a centre within it
+            let rungs: Vec<crate::center::Rung> = crate::center::rungs(&hinted, w, h)
+                .into_iter()
+                .filter(|r| {
+                    crate::pool::covers((props.min_fov_deg, props.max_fov_deg), r.crop.fov_deg)
+                })
+                .collect();
+            let passes =
+                crate::search::schedule(rungs.len(), base.timeout_ms, base.thorough, false);
+            crate::search::run(&passes, |pass, first| {
+                let r = rungs[pass.rung];
+                let out = self.solve_centre(frame, base, &r, pass, first, &mut cache, t_total)?;
+                attempts.push(FovAttempt {
+                    fov_deg: r.full.fov_deg,
+                    status: out.status,
+                    solve_ms: out.timing.solve_ms,
+                });
+                let ok = matches!(out.status, SolveStatus::Ok);
+                if ok || last.is_none() {
+                    last = Some(out);
+                }
+                Ok(ok)
+            })?;
+        }
         let mut out = last.expect("presets non-empty");
         out.observation_unix_ms = base.observation_unix_ms;
         Ok((out, attempts))
+    }
+}
+
+impl Solver {
+    /// One pass of the centre's solve (`center`) for the full-frame rung `rung` stands for,
+    /// with the profile retry on its first visit as the ladders have it (on TooFew only)
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_centre(
+        &self,
+        frame: &Frame,
+        base: &SolveOptions,
+        rung: &crate::center::Rung,
+        pass: &crate::search::Pass,
+        first: bool,
+        cache: &mut ExtractCache,
+        t_total: Instant,
+    ) -> Result<SolveOutcome> {
+        let (w, h) = (frame.width, frame.height);
+        let mut o = base.clone();
+        o.fov_estimate_deg = rung.crop.fov_deg;
+        o.fov_max_error_deg = Some(rung.crop.max_error_deg);
+        o.timeout_ms = pass.timeout_ms;
+        let cfg = pass_config(&o, rung.width, rung.height, pass)?;
+        let refine = Refine::from_opts(&o);
+        // The whole frame's list is the one a blind solve at the full rung takes
+        let mut full_o = base.clone();
+        full_o.fov_estimate_deg = rung.full.fov_deg;
+        let mut try_with = |profile: &ExtractionProfile| -> Result<SolveOutcome> {
+            let ext = cache.get(frame, &profile.resolve(), &self.pool)?;
+            let centre = crate::center::crop(&ext, rung, &o);
+            let full = crate::center::whole_frame(&ext, w, h, ext.pick(&full_o, w));
+            crate::center::attempt(
+                &self.db,
+                &centre,
+                &full,
+                ext.all.as_deref().unwrap_or_default(),
+                &cfg,
+                w,
+                h,
+                refine,
+                t_total,
+            )
+        };
+        let mut out = try_with(&o.extraction)?;
+        if first && matches!(out.status, SolveStatus::TooFew) && o.retry_alternate_profile {
+            if let Some(alt) = o.extraction.alternate() {
+                let out2 = try_with(&alt)?;
+                if matches!(out2.status, SolveStatus::Ok) {
+                    out = out2;
+                }
+                out.extraction_retried = true;
+            }
+        }
+        out.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        Ok(out)
     }
 }
 

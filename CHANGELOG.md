@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-11-25 — v0.7.4
+
 1. **Wide meteor and security cameras solve, with a lens fitted over the whole frame.** A
    1920×1080 meteor camera spans 86° across where a pinhole of its centre gives 68°: its barrel
    puts Betelgeuse 55 px inside where that pinhole puts it, 640 px from the centre. The pinhole

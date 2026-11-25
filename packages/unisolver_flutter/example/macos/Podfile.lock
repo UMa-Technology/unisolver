@@ -1,6 +1,6 @@
 PODS:
   - FlutterMacOS (1.0.0)
-  - unisolver_flutter (0.7.3):
+  - unisolver_flutter (0.7.4):
     - FlutterMacOS
 
 DEPENDENCIES:
@@ -15,7 +15,7 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   FlutterMacOS: c232990155153907050900a2e175c7773903ba4e
-  unisolver_flutter: 3418fcec3318d39afb9cf02d91f2a0684a292b3c
+  unisolver_flutter: 3f8c443434a53e5b7c4a24fc5e56486f8dc3b4de
 
 PODFILE CHECKSUM: 1e95c36afbfd1cb6423ceca4de7a8e1b256fb6ac
 

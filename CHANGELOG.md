@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+1. **FITS frames load from image extensions, tile-compressed `.fz` files and every BITPIX.**
+   The FITS reader runs on fitsio-pure (pure Rust, Apache-2.0), so frames whose image sits in
+   an extension, RICE/GZIP/HCOMPRESS/PLIO tile-compressed frames (`fpack` output) and BITPIX
+   32, 64 and −64 now load where they were refused. Every frame that loaded before decodes to
+   the same pixels, bit for bit, at the same speed (6248×4176 16-bit: 41 ms, as before). String
+   values holding a `/` are no longer cut there (`INSTRUME = 'ZWO ASI2600MM Pro/2'`,
+   `DATE-OBS = '13/03/95'`).
+
 ## 2026-11-25 — v0.7.4
 
 1. **Wide meteor and security cameras solve, with a lens fitted over the whole frame.** A

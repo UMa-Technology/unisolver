@@ -591,6 +591,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
 
 [[package]]
+name = "fitsio-pure"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4257b5a53512aa3b1187088fb1dfefd871e1b7452e20eeaa82faf1970326910"
+dependencies = [
+ "bytemuck",
+ "libm",
+ "miniz_oxide 0.9.1",
+]
+
+[[package]]
 name = "flate2"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1853,6 +1864,7 @@ dependencies = [
 name = "unisolver-core"
 version = "0.7.4"
 dependencies = [
+ "fitsio-pure",
  "flate2",
  "image",
  "lz4_flex",

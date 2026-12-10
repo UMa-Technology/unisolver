@@ -1,50 +1,45 @@
-//! Minimal FITS reader: single-HDU 2D image, BITPIX 8 / 16 (+BZERO/BSCALE) / −32, big-endian.
-//! A bad header card becomes None; it never fails the load.
+//! FITS reader on fitsio-pure (pure Rust): the first image in the primary HDU or an image
+//! extension, tile-compressed (.fz) included. 2D images and NAXIS3=3 planar RGB (read as
+//! luminance); BITPIX 8 / 16 / 32 / 64 / −32 / −64 (+BZERO/BSCALE).
+//! A bad header value becomes None; it never fails the load.
 use super::{sane_f64, ImageMeta, SourceFormat};
 use crate::{CoreError, Frame, PixelData, Result};
+use fitsio_pure::hdu::{parse_fits, HduInfo};
+use fitsio_pure::header::Card;
+use fitsio_pure::image::{read_image_data, ImageData};
+use fitsio_pure::value::Value;
 
 pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
-    // ── Header: 80-byte cards in 2880-byte blocks, terminated by END ──
     if bytes.len() < 2880 || &bytes[0..6] != b"SIMPLE" {
         return Err(CoreError::InvalidInput(
             "not a FITS file (no SIMPLE)".into(),
         ));
     }
-    let mut cards = std::collections::HashMap::new();
-    let mut header_end = None;
-    let mut off = 0;
-    'blocks: while off + 2880 <= bytes.len() {
-        for i in (off..off + 2880).step_by(80) {
-            let card = &bytes[i..i + 80];
-            let key = String::from_utf8_lossy(&card[..8]).trim_end().to_string();
-            if key == "END" {
-                header_end = Some(off + 2880);
-                break 'blocks;
-            }
-            if card.get(8) == Some(&b'=') {
-                let val = String::from_utf8_lossy(&card[10..])
-                    .split('/')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                cards.insert(key, val);
-            }
-        }
-        off += 2880;
-    }
-    let data_start =
-        header_end.ok_or_else(|| CoreError::InvalidInput("FITS header has no END card".into()))?;
+    let fits =
+        parse_fits(bytes).map_err(|e| CoreError::InvalidInput(format!("bad FITS file: {e}")))?;
 
-    let get_i = |k: &str| cards.get(k).and_then(|v| v.parse::<i64>().ok());
-    let get_f = |k: &str| cards.get(k).and_then(|v| v.parse::<f64>().ok());
+    // The primary image, else the first image extension (plain or tile-compressed)
+    let (hdu, naxes) = fits
+        .iter()
+        .find_map(|hdu| match &hdu.info {
+            HduInfo::Primary { naxes, .. } | HduInfo::Image { naxes, .. } if !naxes.is_empty() => {
+                Some((hdu, naxes))
+            }
+            HduInfo::CompressedImage { znaxes, .. } => Some((hdu, znaxes)),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            CoreError::InvalidInput("unsupported FITS NAXIS=0 (no image in any HDU)".into())
+        })?;
+    let primary = fits.primary();
+    let cards = Keywords {
+        image: &hdu.cards,
+        primary: (!std::ptr::eq(hdu, primary)).then_some(primary.cards.as_slice()),
+    };
 
-    let bitpix = get_i("BITPIX")
-        .ok_or_else(|| CoreError::InvalidInput("FITS missing BITPIX".into()))?
-        as i32;
-    let naxis = get_i("NAXIS").unwrap_or(0);
+    let naxis = naxes.len();
     // NAXIS3=3 is real-world colour FITS (planar RGB): read it as luminance
-    let planes = match (naxis, get_i("NAXIS3")) {
+    let planes = match (naxis, naxes.get(2)) {
         (2, _) => 1usize,
         (3, Some(1)) => 1,
         (3, Some(3)) => 3,
@@ -54,51 +49,31 @@ pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
             )))
         }
     };
-    let width = get_i("NAXIS1")
+    let width = Some(naxes[0])
         .filter(|&v| v > 0 && v < 1 << 20)
         .ok_or_else(|| CoreError::InvalidInput("bad NAXIS1".into()))? as u32;
-    let height = get_i("NAXIS2")
+    let height = Some(naxes[1])
         .filter(|&v| v > 0 && v < 1 << 20)
         .ok_or_else(|| CoreError::InvalidInput("bad NAXIS2".into()))? as u32;
-    let bzero = get_f("BZERO").unwrap_or(0.0);
-    let bscale = get_f("BSCALE").unwrap_or(1.0);
+    // BZERO/BSCALE describe the image's own data unit, never the primary's
+    let bzero = cards.image_f("BZERO").unwrap_or(0.0);
+    let bscale = cards.image_f("BSCALE").unwrap_or(1.0);
 
     let n = width as usize * height as usize;
-    let total = n * planes;
-    let bpp = match bitpix {
-        8 => 1,
-        16 => 2,
-        -32 => 4,
-        other => {
-            return Err(CoreError::InvalidInput(format!(
-                "unsupported BITPIX {other} (supported: 8, 16, -32)"
-            )))
-        }
+    let raw = read_image_data(bytes, hdu)
+        .map_err(|e| CoreError::InvalidInput(format!("bad FITS image data: {e}")))?;
+    let bitpix = match &raw {
+        ImageData::U8(_) => 8,
+        ImageData::I16(_) => 16,
+        ImageData::I32(_) => 32,
+        ImageData::I64(_) => 64,
+        ImageData::F32(_) => -32,
+        ImageData::F64(_) => -64,
     };
-    let need = data_start + total * bpp;
-    if bytes.len() < need {
-        return Err(CoreError::InvalidInput(format!(
-            "FITS data truncated: have {}, need {need}",
-            bytes.len()
-        )));
-    }
-    let data = &bytes[data_start..need];
 
-    // ── Data: big-endian → Frame (physical = BZERO + BSCALE·raw) ──
+    // ── Data → Frame (physical = BZERO + BSCALE·raw) ──
     // Three planes (planar RGB): read each sample as f64, then combine into luminance
-    let sample_at = |i: usize| -> f64 {
-        let v = match bitpix {
-            8 => data[i] as f64,
-            16 => i16::from_be_bytes([data[2 * i], data[2 * i + 1]]) as f64,
-            _ => f32::from_be_bytes([
-                data[4 * i],
-                data[4 * i + 1],
-                data[4 * i + 2],
-                data[4 * i + 3],
-            ]) as f64,
-        };
-        bzero + bscale * v
-    };
+    let sample_at = |i: usize| bzero + bscale * sample(&raw, i);
     if planes == 3 {
         let pixels = PixelData::LumaF32(
             (0..n)
@@ -120,42 +95,16 @@ pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
             meta,
         ));
     }
-    let pixels = match bitpix {
-        8 => {
-            if bzero == 0.0 && bscale == 1.0 {
-                PixelData::Luma8(data.to_vec())
-            } else {
-                PixelData::LumaF32(
-                    data.iter()
-                        .map(|&v| (bzero + bscale * v as f64) as f32)
-                        .collect(),
-                )
-            }
-        }
-        16 => {
-            let raw = data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| i16::from_be_bytes(*c));
-            // The u16 camera convention (BZERO=32768, BSCALE=1) maps straight to Luma16;
-            // any other scaling goes through f32
-            if bzero == 32768.0 && bscale == 1.0 {
-                PixelData::Luma16(raw.map(|v| (v as i32 + 32768) as u16).collect())
-            } else {
-                PixelData::LumaF32(raw.map(|v| (bzero + bscale * v as f64) as f32).collect())
-            }
-        }
-        _ => PixelData::LumaF32(
-            data.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| {
-                    let v = f32::from_be_bytes(*c);
-                    (bzero + bscale * v as f64) as f32
-                })
+    let pixels = match raw {
+        ImageData::U8(data) if bzero == 0.0 && bscale == 1.0 => PixelData::Luma8(data),
+        // The u16 camera convention (BZERO=32768, BSCALE=1) maps straight to Luma16;
+        // any other scaling goes through f32
+        ImageData::I16(data) if bzero == 32768.0 && bscale == 1.0 => PixelData::Luma16(
+            data.into_iter()
+                .map(|v| (v as i32 + 32768) as u16)
                 .collect(),
         ),
+        raw => PixelData::LumaF32(physical(raw, bzero, bscale)),
     };
 
     let meta = build_meta(&cards, width, height, bitpix);
@@ -170,21 +119,94 @@ pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
     ))
 }
 
-/// Builds metadata; every value is sanitized and bad values are dropped, not reported.
-fn build_meta(
-    cards: &std::collections::HashMap<String, String>,
-    width: u32,
-    height: u32,
-    bitpix: i32,
-) -> ImageMeta {
-    let get_i = |k: &str| cards.get(k).and_then(|v| v.parse::<i64>().ok());
-    let get_f = |k: &str| cards.get(k).and_then(|v| v.parse::<f64>().ok());
-    let get_s = |k: &str| {
+/// One stored sample as f64, before BZERO/BSCALE
+fn sample(raw: &ImageData, i: usize) -> f64 {
+    match raw {
+        ImageData::U8(v) => v[i] as f64,
+        ImageData::I16(v) => v[i] as f64,
+        ImageData::I32(v) => v[i] as f64,
+        ImageData::I64(v) => v[i] as f64,
+        ImageData::F32(v) => v[i] as f64,
+        ImageData::F64(v) => v[i],
+    }
+}
+
+/// Every sample as f32 after BZERO/BSCALE (computed in f64)
+fn physical(raw: ImageData, bzero: f64, bscale: f64) -> Vec<f32> {
+    let p = |v: f64| (bzero + bscale * v) as f32;
+    match raw {
+        ImageData::U8(v) => v.iter().map(|&x| p(x as f64)).collect(),
+        ImageData::I16(v) => v.iter().map(|&x| p(x as f64)).collect(),
+        ImageData::I32(v) => v.iter().map(|&x| p(x as f64)).collect(),
+        ImageData::I64(v) => v.iter().map(|&x| p(x as f64)).collect(),
+        ImageData::F32(v) => v.into_iter().map(|x| p(x as f64)).collect(),
+        ImageData::F64(v) => v.iter().map(|&x| p(x)).collect(),
+    }
+}
+
+/// Header keywords of the image HDU, then (for an image extension) of the primary HDU.
+/// A repeated keyword takes its last value.
+struct Keywords<'a> {
+    image: &'a [Card],
+    primary: Option<&'a [Card]>,
+}
+
+impl Keywords<'_> {
+    fn find<'c>(cards: &'c [Card], key: &str) -> Option<&'c Value> {
         cards
-            .get(k)
-            .map(|v| v.trim_matches(|c| c == '\'' || c == ' ').to_string())
-            .filter(|s| !s.is_empty())
-    };
+            .iter()
+            .rev()
+            .find(|c| c.keyword_str() == key && c.value.is_some())?
+            .value
+            .as_ref()
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        Self::find(self.image, key).or_else(|| Self::find(self.primary?, key))
+    }
+
+    fn number(v: &Value) -> Option<f64> {
+        match *v {
+            Value::Integer(i) => Some(i as f64),
+            Value::Float(f) => Some(f),
+            _ => None,
+        }
+    }
+
+    /// A number from the image HDU only
+    fn image_f(&self, key: &str) -> Option<f64> {
+        Self::find(self.image, key).and_then(Self::number)
+    }
+
+    fn get_i(&self, key: &str) -> Option<i64> {
+        match self.get(key)? {
+            Value::Integer(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    fn get_f(&self, key: &str) -> Option<f64> {
+        self.get(key).and_then(Self::number)
+    }
+
+    /// Any value as text: strings trimmed, numbers and logicals as FITS writes them
+    fn get_s(&self, key: &str) -> Option<String> {
+        match self.get(key)? {
+            Value::String(s) => Some(s.trim().to_string()),
+            Value::Integer(i) => Some(i.to_string()),
+            Value::Float(f) => Some(f.to_string()),
+            Value::Logical(b) => Some(if *b { "T" } else { "F" }.to_string()),
+            _ => None,
+        }
+        .filter(|s| !s.is_empty())
+    }
+}
+
+/// Builds metadata; every value is sanitized and bad values are dropped, not reported.
+fn build_meta(cards: &Keywords, width: u32, height: u32, bitpix: i32) -> ImageMeta {
+    let get_i = |k: &str| cards.get_i(k);
+    let get_f = |k: &str| cards.get_f(k);
+    let get_s = |k: &str| cards.get_s(k);
     let exposure_s = sane_f64(
         get_f("EXPTIME").or_else(|| get_f("EXPOSURE")),
         1e-6,
@@ -442,5 +464,21 @@ mod tests {
         let mut f = synth_fits(16, 100, 100, &[], vec![0; 10]);
         f.truncate(2880 + 10);
         assert!(read_fits_bytes(&f).is_err());
+    }
+
+    #[test]
+    fn image_extension_bitpix32_with_primary_keywords() {
+        use fitsio_pure::image_writer::ImageWriter;
+        let exptime = Card::new("EXPTIME", Value::Float(30.0)).unwrap();
+        let primary = ImageWriter::primary(Vec::new(), 8, &[], &[exptime])
+            .unwrap()
+            .finish()
+            .unwrap();
+        let mut ext = ImageWriter::image_extension(primary, 32, &[2, 1], &[]).unwrap();
+        ext.write_samples(&[-5i32, 100_000]).unwrap();
+        let (frame, meta) = read_fits_bytes(&ext.finish().unwrap()).unwrap();
+        assert_eq!(frame.to_luma_f32().unwrap(), vec![-5.0, 100_000.0]);
+        assert_eq!(meta.bit_depth, 32);
+        assert_eq!(meta.exposure_s, Some(30.0));
     }
 }

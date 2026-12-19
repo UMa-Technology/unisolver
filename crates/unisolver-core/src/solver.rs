@@ -905,7 +905,7 @@ impl Solver {
 impl Solver {
     /// One pass of a ladder at rung `p`, with the profile retry on the rung's first visit
     #[allow(clippy::too_many_arguments)]
-    fn solve_rung(
+    pub(crate) fn solve_rung(
         &self,
         frame: &Frame,
         base: &SolveOptions,

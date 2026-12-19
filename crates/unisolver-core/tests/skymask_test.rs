@@ -228,3 +228,31 @@ fn known_fov_fallback_is_capped() {
     );
     assert!(t_on < 2.0 * t_off + 300.0, "{t_on} ms vs {t_off} ms");
 }
+
+/// A pool holding only the test database
+fn pool() -> SolverPool {
+    let mut pool = SolverPool::new().unwrap();
+    pool.register(&synth::test_db_file("unisolver_core_test.db"))
+        .unwrap();
+    pool
+}
+
+#[test]
+fn the_pool_masks_wide_frames() {
+    let r = pool()
+        .solve_auto(&frame(), &SolveOptions::new(30.0), &[])
+        .unwrap();
+    assert!(matches!(r.outcome.status, SolveStatus::Ok) && r.outcome.sky_masked);
+    assert!(r.db.is_some());
+    assert_near(r.outcome.solution.unwrap(), RA, DEC, 0.05);
+}
+
+#[test]
+fn the_pool_keeps_its_own_failure_when_the_mask_fails() {
+    let r = pool()
+        .solve_auto(&starless_frame(), &SolveOptions::new(30.0), &[])
+        .unwrap();
+    assert!(
+        !matches!(r.outcome.status, SolveStatus::Ok) && !r.outcome.sky_masked && r.db.is_none()
+    );
+}

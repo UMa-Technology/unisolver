@@ -523,6 +523,12 @@ impl SolverPool {
             })?;
         }
 
+        // The sky-mask fallback (`SolveOptions::sky_mask`): everything above failed, so the frame's
+        // lit foreground is painted over and the wide tiers get one short search.
+        if tally.db.is_none() {
+            self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
+        }
+
         #[cfg(feature = "narrow")]
         if tally.db.is_none() {
             if let Some((n, step)) = narrow.as_ref().filter(|(_, s)| s.when == When::AfterTetra3) {
@@ -542,6 +548,86 @@ impl SolverPool {
             db: tally.db,
             extract_count: cache.len(),
         })
+    }
+
+    /// The sky-mask fallback of `solve_auto`, on the frame with its lit foreground painted over
+    /// (`skymask`): with a known FOV, each covering tier of 10° or more once, every centroid
+    /// capped at [`search::known_fov_fallback`]'s patterns; otherwise the short search
+    /// (`search::fallback_schedule`) over the plan's steps of 10° or more. A solve is recorded
+    /// as `sky_masked`; a failure keeps the original outcome and adds its attempts.
+    fn solve_masked(
+        &self,
+        frame: &Frame,
+        base: &crate::SolveOptions,
+        steps: &[(usize, Option<FovPreset>)],
+        t_total: Instant,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        let (w, h) = (frame.width, frame.height);
+        let known = known_fov(base, w);
+        // Tiers (with their rung, when the FOV is unknown) the fallback may use
+        let wide: Vec<(usize, Option<FovPreset>)> = steps
+            .iter()
+            .filter(|(_, p)| match p {
+                Some(p) => p.fov_deg >= crate::spread::MIN_FOV_DEG,
+                None => known.is_some_and(|f| f >= crate::spread::MIN_FOV_DEG),
+            })
+            .copied()
+            .collect();
+        let fov = match (known, wide.first()) {
+            (Some(f), _) => f,
+            (None, Some((_, Some(p)))) => p.fov_deg,
+            _ => return Ok(()),
+        };
+        if wide.is_empty() || !crate::skymask::wanted(base, fov) {
+            return Ok(());
+        }
+        let Some(masked) = crate::skymask::masked_frame(frame)? else {
+            return Ok(());
+        };
+        // A new cache: the old one holds the original frame's detections
+        let mut cache = ExtractCache::default();
+        if known.is_some() {
+            let pass = search::known_fov_fallback(base.timeout_ms);
+            for (ti, _) in &wide {
+                let tier = &self.tiers[*ti];
+                let mut o = base.clone();
+                o.timeout_ms = pass.timeout_ms;
+                let cfg = pass_config(&o, w, h, &pass)?;
+                let ext = cache.get(&masked, &o.extraction.resolve(), &self.rayon)?;
+                let refine = crate::solver::Refine::from_opts(&o);
+                let (mut out, _) = tier
+                    .solver
+                    .solve_picked(&ext, &o, &cfg, w, h, t_total, refine)?;
+                out.sky_masked = matches!(out.status, SolveStatus::Ok);
+                if tally.record_fallback(&tier.info, o.fov_estimate_deg, out) {
+                    break;
+                }
+            }
+        } else {
+            let presets: Vec<FovPreset> = wide.iter().filter_map(|(_, p)| *p).collect();
+            let passes = search::fallback_schedule(
+                wide.len(),
+                base.timeout_ms,
+                crate::solver::first_rung_informed(&presets, w, h),
+            );
+            search::run(&passes, |pass, first| {
+                let (ti, p) = wide[pass.rung];
+                let p = p.expect("a ladder step carries its preset");
+                let tier = &self.tiers[ti];
+                let mut out = tier
+                    .solver
+                    .solve_rung(&masked, base, p, pass, first, &mut cache, t_total)?;
+                out.sky_masked = matches!(out.status, SolveStatus::Ok);
+                Ok(tally.record_fallback(&tier.info, p.fov_deg, out))
+            })?;
+        }
+        if tally.db.is_none() {
+            if let Some(o) = tally.last.as_mut() {
+                o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+            }
+        }
+        Ok(())
     }
 
     /// One run of the narrow-field engine on the frame's richest extraction so far (extracting

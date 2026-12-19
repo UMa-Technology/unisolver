@@ -13,6 +13,11 @@
 //!
 //! The frame is read in bands of one block row, and the only large buffer is the binned
 //! image, a quarter of the pixels as `f32`: one byte per source pixel.
+//!
+//! [`fill`] then paints the foreground over: sky pixels keep their values, the rest become the
+//! sky background (smoothly continued from the sky blocks) plus noise of the sky's own level,
+//! so the star extractor sees open sky everywhere. The result is a 16-bit frame written band
+//! by band straight from the source rows.
 use crate::frame::{Frame, PixelData};
 use crate::{CoreError, Result};
 
@@ -100,6 +105,14 @@ pub(crate) fn quantum(frame: &Frame) -> f32 {
     }
 }
 
+/// Widen `[lo, hi]` over the finite values of `v`
+fn extend_range(v: &[f32], lo: &mut f32, hi: &mut f32) {
+    for &x in v.iter().filter(|x| x.is_finite()) {
+        *lo = lo.min(x);
+        *hi = hi.max(x);
+    }
+}
+
 /// The sky map of `frame`, read in bands of one block row. Frames under 5×5 blocks come back
 /// all sky (nothing to separate).
 pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
@@ -129,10 +142,7 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for br in 0..rows {
         frame.to_luma_f32_rows_into(br * src_block, (br + 1) * src_block, &mut band)?;
-        for &v in &band {
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
+        extend_range(&band, &mut lo, &mut hi);
         for r in 0..BLOCK {
             let top = &band[2 * r * w..(2 * r + 1) * w];
             let bottom = &band[(2 * r + 1) * w..(2 * r + 2) * w];
@@ -142,7 +152,15 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
             }
         }
     }
+    // The rows below the block grid count for the range too
+    if rows * src_block < h {
+        frame.to_luma_f32_rows_into(rows * src_block, h, &mut band)?;
+        extend_range(&band, &mut lo, &mut hi);
+    }
     drop(band);
+    if !(lo.is_finite() && hi.is_finite()) {
+        (lo, hi) = (0.0, 0.0);
+    }
 
     // Block backgrounds: the mean of the middle half of each block's values
     let mut bg = vec![0f32; cols * rows];
@@ -215,6 +233,273 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
         lo,
         hi,
     })
+}
+
+/// Seed of the noise table (fixed, so a filled frame reproduces byte for byte)
+pub(crate) const NOISE_SEED: u64 = 0x005e_ed0f_5ca7;
+/// Entries of the standard-normal table the fill noise is drawn from
+const NOISE_TABLE: usize = 4096;
+/// Foreground block backgrounds are relaxed until the largest change is under this share of
+/// the noise, or for at most this many sweeps
+const RELAX_TOLERANCE: f32 = 0.01;
+const RELAX_MAX_SWEEPS: usize = 300;
+/// The sky noise at source resolution is measured on every 7th pixel along each axis
+const SKY_NOISE_STEP: usize = 7;
+/// Source rows converted at a time while writing the filled frame
+const FILL_BAND: usize = BIN * BLOCK;
+
+/// SplitMix64 step
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Standard-normal draws (Box–Muller), computed once per fill so the pixel loop has no
+/// trigonometry in it
+fn noise_table() -> Vec<f32> {
+    let mut state = NOISE_SEED;
+    let unit = |state: &mut u64| ((splitmix64(state) >> 40) as f32 + 0.5) / (1u64 << 24) as f32;
+    (0..NOISE_TABLE)
+        .map(|_| {
+            let (a, b) = (unit(&mut state), unit(&mut state));
+            (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+        })
+        .collect()
+}
+
+/// Block backgrounds with the foreground blocks continued from the sky: sky blocks keep their
+/// own value, every other block relaxes to the mean of its 4 neighbours, so the foreground gets
+/// a smooth surface that meets the sky at its edge.
+fn relaxed_field(mask: &SkyMask) -> Vec<f32> {
+    let (cols, rows) = (mask.cols, mask.rows);
+    // Start from the nearest sky block's value (a breadth-first spread over the grid), so the
+    // sweeps below only smooth what is left and converge well inside the sweep limit
+    let mut field = mask.bg.clone();
+    let mut seen = mask.sky.clone();
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..cols * rows).filter(|&i| mask.sky[i]).collect();
+    while let Some(i) = queue.pop_front() {
+        let (c, r) = (i % cols, i / cols);
+        let near = [
+            (c > 0).then(|| i - 1),
+            (c + 1 < cols).then(|| i + 1),
+            (r > 0).then(|| i - cols),
+            (r + 1 < rows).then(|| i + cols),
+        ];
+        for j in near.into_iter().flatten() {
+            if !seen[j] {
+                seen[j] = true;
+                field[j] = field[i];
+                queue.push_back(j);
+            }
+        }
+    }
+    let tolerance = RELAX_TOLERANCE * mask.noise;
+    for _ in 0..RELAX_MAX_SWEEPS {
+        let mut change = 0.0f32;
+        for r in 0..rows {
+            for c in 0..cols {
+                let i = r * cols + c;
+                if mask.sky[i] {
+                    continue;
+                }
+                let (mut acc, mut k) = (0.0f32, 0.0f32);
+                if c > 0 {
+                    acc += field[i - 1];
+                    k += 1.0;
+                }
+                if c + 1 < cols {
+                    acc += field[i + 1];
+                    k += 1.0;
+                }
+                if r > 0 {
+                    acc += field[i - cols];
+                    k += 1.0;
+                }
+                if r + 1 < rows {
+                    acc += field[i + cols];
+                    k += 1.0;
+                }
+                let new = acc / k;
+                change = change.max((new - field[i]).abs());
+                field[i] = new;
+            }
+        }
+        if change < tolerance {
+            break;
+        }
+    }
+    field
+}
+
+/// Bilinear interpolation of the block field at source pixels. Block centres sit at
+/// `(c + 0.5) × 16` in source pixels; pixels past the outermost centres, and the rows and
+/// columns beyond the block grid, take the nearest block.
+struct Surface<'a> {
+    field: &'a [f32],
+    cols: usize,
+    rows: usize,
+    /// Per source column: the two block columns, the weight of the second, the block column
+    /// the pixel belongs to, and the column's share of the noise hash
+    x: Vec<ColumnTap>,
+}
+
+#[derive(Clone, Copy)]
+struct ColumnTap {
+    c0: u32,
+    c1: u32,
+    frac: f32,
+    block: u32,
+    hash: u32,
+}
+
+/// Lower block index and the weight of the upper one at source coordinate `p`
+fn tap(p: usize, n: usize) -> (usize, usize, f32) {
+    let t = ((p as f32 + 0.5) / (BIN * BLOCK) as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+    let i0 = t as usize;
+    (i0, (i0 + 1).min(n - 1), t - i0 as f32)
+}
+
+impl<'a> Surface<'a> {
+    fn new(field: &'a [f32], cols: usize, rows: usize, width: usize) -> Self {
+        let x = (0..width)
+            .map(|x| {
+                let (c0, c1, frac) = tap(x, cols);
+                ColumnTap {
+                    c0: c0 as u32,
+                    c1: c1 as u32,
+                    frac,
+                    block: (x / (BIN * BLOCK)).min(cols - 1) as u32,
+                    hash: (x as u32).wrapping_mul(0x9E37_79B9),
+                }
+            })
+            .collect();
+        Surface {
+            field,
+            cols,
+            rows,
+            x,
+        }
+    }
+
+    /// The surface along source row `y`, at the block columns
+    fn row(&self, y: usize, out: &mut [f32]) {
+        let (r0, r1, fy) = tap(y, self.rows);
+        let (a, b) = (
+            &self.field[r0 * self.cols..(r0 + 1) * self.cols],
+            &self.field[r1 * self.cols..(r1 + 1) * self.cols],
+        );
+        for ((o, &a), &b) in out.iter_mut().zip(a).zip(b) {
+            *o = a + (b - a) * fy;
+        }
+    }
+
+    /// The surface at column `x` given a row from [`Self::row`]
+    #[inline]
+    fn at(&self, row: &[f32], x: usize) -> f32 {
+        let t = self.x[x];
+        let (a, b) = (row[t.c0 as usize], row[t.c1 as usize]);
+        a + (b - a) * t.frac
+    }
+}
+
+/// Robust sigma of the sky at source resolution: the MAD of the sampled differences between
+/// sky-block pixels and the surface. (The mask's own noise is that of 2×2-binned pixels.)
+fn source_sky_noise(frame: &Frame, mask: &SkyMask, surface: &Surface) -> Result<f32> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let mut res = Vec::new();
+    let mut line = Vec::new();
+    let mut row = vec![0f32; mask.cols];
+    for y in (0..h).step_by(SKY_NOISE_STEP) {
+        let sky_row = &mask.sky[(y / (BIN * BLOCK)).min(mask.rows - 1) * mask.cols..];
+        if !sky_row[..mask.cols].iter().any(|&s| s) {
+            continue;
+        }
+        frame.to_luma_f32_rows_into(y, y + 1, &mut line)?;
+        surface.row(y, &mut row);
+        for x in (0..w).step_by(SKY_NOISE_STEP) {
+            let v = line[x];
+            if sky_row[surface.x[x].block as usize] && v.is_finite() {
+                res.push(v - surface.at(&row, x));
+            }
+        }
+    }
+    if res.is_empty() {
+        // no sky sample: take the binned noise as white and scale it back to source pixels
+        return Ok(mask.noise * BIN as f32);
+    }
+    let mid = res.len() / 2;
+    let median = *res.select_nth_unstable_by(mid, f32::total_cmp).1;
+    for r in res.iter_mut() {
+        *r = (*r - median).abs();
+    }
+    Ok(MAD_TO_SIGMA * *res.select_nth_unstable_by(mid, f32::total_cmp).1)
+}
+
+/// The frame with its foreground painted over: sky pixels keep their values, every other pixel
+/// (and any non-finite one) becomes the sky background surface plus noise of the sky's own
+/// level. Luma16, the size of `frame`, with source luminance `[lo, hi]` mapped to 0..65535.
+/// The source is read in bands and the output written directly: no full-frame float buffer.
+pub(crate) fn fill(frame: &Frame, mask: &SkyMask) -> Result<Frame> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w == 0 || h == 0 {
+        return Err(CoreError::InvalidInput("frame has zero dimension".into()));
+    }
+    if mask.cols == 0 || mask.rows == 0 {
+        return Err(CoreError::InvalidInput("sky map has no blocks".into()));
+    }
+    let field = relaxed_field(mask);
+    let surface = Surface::new(&field, mask.cols, mask.rows, w);
+    let sigma = source_sky_noise(frame, mask, &surface)?;
+    let table = noise_table();
+    let scale = if mask.hi > mask.lo {
+        65535.0 / (mask.hi - mask.lo)
+    } else {
+        0.0
+    };
+    let to_u16 = |v: f32| ((v - mask.lo) * scale).round().clamp(0.0, 65535.0) as u16;
+
+    let mut out = vec![0u16; w * h];
+    let mut band = Vec::new();
+    let mut row = vec![0f32; mask.cols];
+    for y0 in (0..h).step_by(FILL_BAND) {
+        let y1 = (y0 + FILL_BAND).min(h);
+        frame.to_luma_f32_rows_into(y0, y1, &mut band)?;
+        for y in y0..y1 {
+            let sky_row = &mask.sky[(y / (BIN * BLOCK)).min(mask.rows - 1) * mask.cols..];
+            surface.row(y, &mut row);
+            let ybits = (y as u32).wrapping_mul(0x85EB_CA6B);
+            let src = &band[(y - y0) * w..(y - y0 + 1) * w];
+            let dst = &mut out[y * w..(y + 1) * w];
+            for (x, (o, &v)) in dst.iter_mut().zip(src).enumerate() {
+                *o = if sky_row[surface.x[x].block as usize] && v.is_finite() {
+                    to_u16(v)
+                } else {
+                    let idx = ((surface.x[x].hash ^ ybits) >> 20) as usize;
+                    to_u16(surface.at(&row, x) + sigma * table[idx])
+                };
+            }
+        }
+    }
+    Ok(Frame {
+        width: frame.width,
+        height: frame.height,
+        row_stride_bytes: None,
+        pixels: PixelData::Luma16(out),
+    })
+}
+
+/// The filled frame, or `None` when the map says masking would not help (see
+/// [`SkyMask::applies`])
+pub(crate) fn masked_frame(frame: &Frame) -> Result<Option<Frame>> {
+    let mask = build(frame)?;
+    if !mask.applies() {
+        return Ok(None);
+    }
+    fill(frame, &mask).map(Some)
 }
 
 #[cfg(test)]
@@ -445,5 +730,163 @@ mod tests {
         assert_eq!(quantum(&luma16(8, 8)), 1.0);
         assert!((quantum(&f32_from_u8(8, 8)) - 1.0 / 255.0).abs() < 1e-9);
         assert_eq!(quantum(&f32_noise(8, 8)), 0.0);
+    }
+
+    /// Source luma of a LumaF32 frame
+    fn src(f: &Frame, x: usize, y: usize) -> f32 {
+        let PixelData::LumaF32(v) = &f.pixels else {
+            panic!("LumaF32 expected")
+        };
+        v[y * f.width as usize + x]
+    }
+
+    fn u16_pixels(f: &Frame) -> &[u16] {
+        let PixelData::Luma16(v) = &f.pixels else {
+            panic!("Luma16 expected")
+        };
+        v
+    }
+
+    /// Robust sigma (1.4826 × MAD) of `v`
+    fn robust_sigma(mut v: Vec<f32>) -> f32 {
+        let mid = v.len() / 2;
+        let median = *v.select_nth_unstable_by(mid, f32::total_cmp).1;
+        for x in v.iter_mut() {
+            *x = (*x - median).abs();
+        }
+        MAD_TO_SIGMA * *v.select_nth_unstable_by(mid, f32::total_cmp).1
+    }
+
+    /// Of the filled textured frame, in Luma16 units: mean and robust sigma of the right third,
+    /// the sky background next to the foreground edge, and the sky's own robust sigma
+    fn right_third_stats() -> (f32, f32, f32, f32) {
+        let f = textured_frame();
+        let m = build(&f).unwrap();
+        let g = fill(&f, &m).unwrap();
+        let px = u16_pixels(&g);
+        let scale = 65535.0 / (m.hi - m.lo);
+        let right: Vec<f32> = (0..768)
+            .flat_map(|y| (683..1024).map(move |x| (x, y)))
+            .map(|(x, y)| px[y * 1024 + x] as f32)
+            .collect();
+        let mean = right.iter().sum::<f32>() / right.len() as f32;
+        let sigma = robust_sigma(right);
+        // the sky meets the foreground at the rightmost sky block (the map keeps a margin of
+        // blocks around the texture), so that is the edge the fill continues from
+        let edge = (0..m.rows)
+            .flat_map(|r| (0..m.cols).map(move |c| (c, r)))
+            .filter(|&(c, r)| m.sky[r * m.cols + c])
+            .map(|(c, _)| c)
+            .max()
+            .unwrap();
+        let sky_bg = (sky_level(edge * 16 + 8) - m.lo) * scale;
+        let sky_sigma = scale
+            * robust_sigma(
+                (0..768)
+                    .flat_map(|y| (0..300).map(move |x| (x, y)))
+                    .map(|(x, y)| src(&f, x, y) - sky_level(x))
+                    .collect(),
+            );
+        (mean, sigma, sky_bg, sky_sigma)
+    }
+
+    /// 5000×3400 Rgba8: faint sky noise on the left half, strong texture on the right
+    fn large_rgba8() -> Frame {
+        let (w, h) = (5000usize, 3400usize);
+        let mut v = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let hash =
+                    (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B);
+                let hash = (hash ^ (hash >> 15)).wrapping_mul(0x2C1B_3C6D);
+                let g = if x >= w / 2 {
+                    20 + (hash >> 8) % 200
+                } else {
+                    20 + (hash >> 8) % 3
+                } as u8;
+                v.extend_from_slice(&[g, g, g, 255]);
+            }
+        }
+        Frame {
+            width: w as u32,
+            height: h as u32,
+            row_stride_bytes: None,
+            pixels: PixelData::Rgba8(v),
+        }
+    }
+
+    #[test]
+    fn fill_keeps_sky_pixels_and_size() {
+        let f = textured_frame();
+        let m = build(&f).unwrap();
+        let g = fill(&f, &m).unwrap();
+        assert_eq!((g.width, g.height), (f.width, f.height));
+        let px = u16_pixels(&g);
+        // a sky pixel maps linearly from [lo, hi] to 0..65535, within 1 DN
+        for (x, y) in [(10, 10), (200, 400), (300, 700)] {
+            let want = ((src(&f, x, y) - m.lo) / (m.hi - m.lo) * 65535.0).round();
+            assert!((px[y * 1024 + x] as f32 - want).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn fill_noise_matches_the_sky() {
+        // right-third pixels of the filled frame: mean within 3 noise of the sky background next
+        // to the edge, robust sigma within 30% of the sky's, mapped to Luma16 units
+        let (mean, sigma, sky_bg, sky_sigma) = right_third_stats();
+        println!("mean {mean} sky_bg {sky_bg} sigma {sigma} sky_sigma {sky_sigma}");
+        assert!((mean - sky_bg).abs() < 3.0 * sky_sigma);
+        assert!((sigma / sky_sigma - 1.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn fill_is_deterministic() {
+        let f = textured_frame();
+        let m = build(&f).unwrap();
+        assert_eq!(
+            u16_pixels(&fill(&f, &m).unwrap()),
+            u16_pixels(&fill(&f, &m).unwrap())
+        );
+    }
+
+    #[test]
+    fn fill_streams_large_frames() {
+        // 5000x3400 (17 Mpx, above BANDED_ABOVE_PX) Rgba8 with a textured right half
+        let g = masked_frame(&large_rgba8()).unwrap().expect("applies");
+        assert!(matches!(g.pixels, PixelData::Luma16(_)));
+        assert_eq!((g.width, g.height), (5000, 3400));
+    }
+
+    #[test]
+    fn nothing_to_mask_gives_none() {
+        assert!(masked_frame(&starry_frame()).unwrap().is_none());
+    }
+
+    #[test]
+    fn extremes_cover_every_finite_pixel() {
+        // the last rows (below the block grid) hold the extremes; a NaN is ignored
+        let mut f = flat_frame(1024, 770);
+        if let PixelData::LumaF32(v) = &mut f.pixels {
+            v[769 * 1024 + 3] = 900.0;
+            v[768 * 1024 + 5] = 100.0;
+            v[10] = f32::NAN;
+            v[11] = f32::INFINITY;
+        }
+        let m = build(&f).unwrap();
+        assert_eq!((m.lo, m.hi), (100.0, 900.0));
+    }
+
+    #[test]
+    fn non_finite_pixels_are_filled_and_values_clamped() {
+        let mut f = textured_frame();
+        if let PixelData::LumaF32(v) = &mut f.pixels {
+            v[10 * 1024 + 10] = f32::NAN;
+        }
+        let m = build(&f).unwrap();
+        let g = fill(&f, &m).unwrap();
+        let px = u16_pixels(&g);
+        // filled with background plus noise: near the neighbours, not 0 or 65535
+        let near = px[10 * 1024 + 20] as f32;
+        assert!((px[10 * 1024 + 10] as f32 - near).abs() < 2000.0);
     }
 }

@@ -78,9 +78,12 @@ impl SkyMask {
     }
 }
 
-/// Smallest step of the frame's luma in source units: 1 for integer formats; for floats that
-/// are 8-bit values scaled to 0..1, 1/255; otherwise 0. Noise below it is quantisation, and
-/// the roughness threshold does not follow it any lower.
+/// Smallest step of the frame's luma in source units: 1 for integer formats; 1/255 for floats
+/// that all lie within 0..1, which is how 8-bit images arrive as floats; otherwise 0. Noise below
+/// it is quantisation, and the roughness threshold does not follow it any lower. The floats are
+/// not required to sit on the k/255 steps: a colour JPEG arrives as RGB-weighted luminance, which
+/// falls between them, while its sky still moves in 8-bit steps (a float stack normalised to 0..1
+/// takes the 8-bit step too, which only leaves weak texture on it unmasked).
 pub(crate) fn quantum(frame: &Frame) -> f32 {
     let v = match &frame.pixels {
         PixelData::Luma8(_) | PixelData::Rgba8(_) | PixelData::Luma16(_) => return 1.0,
@@ -91,14 +94,12 @@ pub(crate) fn quantum(frame: &Frame) -> f32 {
     if w == 0 || h == 0 || stride < w || v.len() < stride * (h - 1) + w {
         return 0.0;
     }
-    let on_grid = |x: f32| {
-        (0.0..=1.0).contains(&x) && {
-            let s = x * 255.0;
-            (s - s.round()).abs() < 1e-3
-        }
-    };
-    let all = (0..h).all(|y| v[y * stride..y * stride + w].iter().all(|&x| on_grid(x)));
-    if all {
+    let unit = (0..h).all(|y| {
+        v[y * stride..y * stride + w]
+            .iter()
+            .all(|x| (0.0..=1.0).contains(x))
+    });
+    if unit {
         1.0 / 255.0
     } else {
         0.0
@@ -573,15 +574,28 @@ mod tests {
         }
     }
 
-    /// Values k/255: an 8-bit image read as floats
+    /// Values k/255: an 8-bit grey image read as floats
     fn f32_from_u8(w: usize, h: usize) -> Frame {
         f32_frame(w, h, |x, y| ((x * 7 + y * 3) % 256) as f32 / 255.0)
     }
 
-    /// Floats with no grid: uniform noise in 0..1
+    /// RGB-weighted luminance of 8-bit colour pixels scaled to 0..1, as a colour JPEG arrives:
+    /// within 0..1 but between the k/255 steps
+    fn f32_from_rgb8(w: usize, h: usize) -> Frame {
+        f32_frame(w, h, |x, y| {
+            let (r, g, b) = (
+                (x * 7 + y * 3) % 256,
+                (x * 5 + y * 11) % 256,
+                (x * 13 + y) % 256,
+            );
+            (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0
+        })
+    }
+
+    /// Floats in physical units with no grid: uniform noise in 0..1000
     fn f32_noise(w: usize, h: usize) -> Frame {
         let mut rng = Rng(7);
-        f32_frame(w, h, |_, _| rng.uniform())
+        f32_frame(w, h, |_, _| 1000.0 * rng.uniform())
     }
 
     fn flat_frame(w: usize, h: usize) -> Frame {
@@ -736,6 +750,8 @@ mod tests {
         assert_eq!(quantum(&luma8(8, 8)), 1.0);
         assert_eq!(quantum(&luma16(8, 8)), 1.0);
         assert!((quantum(&f32_from_u8(8, 8)) - 1.0 / 255.0).abs() < 1e-9);
+        // A colour JPEG's luminance falls between the k/255 steps and is still 8-bit
+        assert!((quantum(&f32_from_rgb8(8, 8)) - 1.0 / 255.0).abs() < 1e-9);
         assert_eq!(quantum(&f32_noise(8, 8)), 0.0);
     }
 

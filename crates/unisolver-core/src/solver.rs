@@ -426,8 +426,9 @@ impl Solver {
     /// The sky-mask fallback (`SolveOptions::sky_mask`) of a single solve that failed with
     /// `failed`: when `opts` wants it at its FOV (the camera's, when one is given) and the frame
     /// has a foreground to mask, one attempt on the masked frame with every centroid, capped at
-    /// [`crate::search::HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`.
-    /// That solve when it solves; otherwise `failed`, its total time brought up to date.
+    /// [`crate::search::HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`
+    /// ([`crate::search::known_fov_fallback`]). That solve when it solves; otherwise `failed`,
+    /// its total time brought up to date.
     fn solve_masked(
         &self,
         frame: &Frame,
@@ -443,12 +444,7 @@ impl Solver {
             return Ok(failed);
         }
         if let Some(masked) = crate::skymask::masked_frame(frame)? {
-            let pass = crate::search::Pass {
-                rung: 0,
-                pattern_stars: u32::MAX,
-                timeout_ms: opts.timeout_ms,
-                max_patterns: Some(crate::search::HINTED_PROBE_PATTERNS),
-            };
+            let pass = crate::search::known_fov_fallback(opts.timeout_ms);
             let cfg = pass_config(opts, frame.width, frame.height, &pass)?;
             let (mut out, _) = self.extract_and_solve(
                 &masked,
@@ -1355,6 +1351,25 @@ mod tests {
             cfg(0).max_patterns_checked,
             Some(SolveConfig::DEFAULT_MAX_PATTERNS_CHECKED)
         );
+    }
+
+    /// A known FOV's sky-mask fallback is one attempt with every centroid, capped at the hinted
+    /// probe's pattern budget rather than the whole timeout, which still caps it
+    #[test]
+    fn the_known_fov_fallback_carries_its_pattern_cap() {
+        for t in [Some(1234), None] {
+            let pass = crate::search::known_fov_fallback(t);
+            assert_eq!(pass.timeout_ms, t);
+            let mut o = SolveOptions::new(40.0);
+            o.timeout_ms = t;
+            let cfg = pass_config(&o, 800, 600, &pass).unwrap();
+            assert_eq!(
+                cfg.max_patterns_checked,
+                Some(crate::search::HINTED_PROBE_PATTERNS)
+            );
+            assert_eq!(cfg.pattern_checking_stars, u32::MAX);
+            assert_eq!(cfg.solve_timeout_ms, t);
+        }
     }
 
     /// The narrow-field options are off unless asked for, and pointing hints are checked

@@ -177,7 +177,13 @@ fn the_ladder_takes_it_too() {
         matches!(out.status, SolveStatus::Ok) && out.sky_masked,
         "{attempts:?}"
     );
-    assert!(attempts.len() >= 2);
+    // The fallback's attempts follow the ladder's, and its last one solved
+    let (last, earlier) = attempts.split_last().unwrap();
+    assert!(matches!(last.status, SolveStatus::Ok), "{attempts:?}");
+    assert!(
+        earlier.iter().all(|a| !matches!(a.status, SolveStatus::Ok)),
+        "{attempts:?}"
+    );
 }
 
 #[test]
@@ -212,8 +218,10 @@ fn no_stars_left_means_no_solve() {
 
 #[test]
 fn known_fov_fallback_is_capped() {
-    // known FOV: the fallback is one attempt whose pattern budget is HINTED_PROBE_PATTERNS, so a
-    // starless wall frame fails within 2x the time of the same frame with sky_mask off
+    // A smoke check of the time the fallback adds: a starless wall frame fails within 2x the time
+    // of the same frame with sky_mask off. Its few detections end the search early with or
+    // without the pattern cap, so the cap itself is pinned by the solver's unit test
+    // `the_known_fov_fallback_carries_its_pattern_cap`.
     let (t_on, t_off) = (
         time_solve(&starless_frame(), true),
         time_solve(&starless_frame(), false),

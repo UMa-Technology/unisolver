@@ -26,6 +26,11 @@
 //! three to five times slower searched a third as far, and a frame the desktop solved at
 //! 85 000 patterns failed on the phone. Counted, every machine searches the same patterns and
 //! gets the same answer; the caller's timeout still caps every pass.
+//!
+//! [`fallback_schedule`] is the sky-mask fallback's short search: after a frame fails the full
+//! schedule, the foreground is masked and the frame is solved once more with only the first
+//! two stages. A masked re-solve must not double the time a failing frame takes, so the
+//! fallback stops where the frame is most likely to have been solved already.
 
 /// Pattern stars for the first rung.
 pub(crate) const FIRST_RUNG_PATTERN_STARS: u32 = 28;
@@ -80,6 +85,34 @@ pub(crate) fn schedule(
     v.extend((sweep..rungs).map(|r| pass(r, SWEEP_PATTERN_STARS, None)));
     if thorough {
         v.extend((0..rungs).map(|r| pass(r, u32::MAX, None)));
+    }
+    v
+}
+
+/// The sky-mask fallback's short search: the first stage (the likeliest rung with 28 pattern
+/// stars), the two sweep rungs with 24, and, when the first rung is an informed guess, its
+/// hinted probe. Nothing else: no deep probe on the other rungs, no thorough pass.
+// The sky-mask fallback calls this from the next commit on; Task 4 removes the allow.
+#[allow(dead_code)]
+pub(crate) fn fallback_schedule(
+    rungs: usize,
+    timeout_ms: Option<u64>,
+    informed: bool,
+) -> Vec<Pass> {
+    let pass = |rung, pattern_stars, max_patterns| Pass {
+        rung,
+        pattern_stars,
+        timeout_ms,
+        max_patterns,
+    };
+    if rungs == 0 {
+        return Vec::new();
+    }
+    let sweep = SWEEP_RUNGS.min(rungs);
+    let mut v = vec![pass(0, FIRST_RUNG_PATTERN_STARS, None)];
+    v.extend((1..sweep).map(|r| pass(r, SWEEP_PATTERN_STARS, None)));
+    if informed {
+        v.push(pass(0, u32::MAX, Some(HINTED_PROBE_PATTERNS)));
     }
     v
 }
@@ -197,5 +230,25 @@ mod tests {
             .all(|(i, (a, b))| i == 3 || a == b));
         // The caller's timeout still caps it
         assert_eq!(schedule(1, Some(250), false, true)[1].timeout_ms, Some(250));
+    }
+
+    #[test]
+    fn fallback_is_the_first_two_stages_only() {
+        let t = Some(4000);
+        assert_eq!(
+            fallback_schedule(5, t, false),
+            [p(0, 28, t, None), p(1, 24, t, None), p(2, 24, t, None)]
+        );
+        assert_eq!(
+            fallback_schedule(5, t, true),
+            [
+                p(0, 28, t, None),
+                p(1, 24, t, None),
+                p(2, 24, t, None),
+                p(0, u32::MAX, t, Some(HINTED_PROBE_PATTERNS)),
+            ]
+        );
+        assert_eq!(fallback_schedule(1, t, false), [p(0, 28, t, None)]);
+        assert!(fallback_schedule(0, t, true).is_empty());
     }
 }

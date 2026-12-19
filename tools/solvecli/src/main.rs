@@ -54,6 +54,12 @@ struct Cli {
     /// over the frame with a lens grown from it
     #[arg(long)]
     no_centre: bool,
+    /// Wide frames that fail everywhere: do not retry them with their lit foreground masked
+    #[arg(long)]
+    no_sky_mask: bool,
+    /// Per image: time extraction, mask build and fill, print the sky fraction; no solve
+    #[arg(long, hide = true)]
+    sky_mask_stats: bool,
     /// Calibration: feed every image to a CalibrationSession, fit radial distortion, write the camera JSON
     #[arg(long)]
     calibrate_out: Option<PathBuf>,
@@ -114,6 +120,8 @@ struct ImageResult {
     /// Median centroid axis ratio (trailing diagnostic; > 2 is clearly trailed)
     median_elongation: Option<f32>,
     solution: Option<SolutionOut>,
+    /// Solved from the frame with its lit foreground masked
+    sky_masked: bool,
     extract_ms: f32,
     total_ms: f32,
 }
@@ -396,6 +404,29 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // ── --sky-mask-stats: mask timings, no solve ──
+    if cli.sky_mask_stats {
+        for path in &cli.images {
+            let (frame, meta) = load_frame(path)?;
+            let profile = if cli.sigma.is_none() && cli.profile == "auto" {
+                unisolver_core::imageio::suggested_profile(&meta)
+            } else {
+                cli_profile(&cli)
+            };
+            let s = unisolver_core::test_support::sky_mask_stats(&frame, profile)?;
+            println!(
+                "SKYMASK {} extract_ms={:.1} build_ms={:.1} fill_ms={:.1} sky={:.1}% applies={}",
+                path.display(),
+                s.extract_ms,
+                s.build_ms,
+                s.fill_ms,
+                s.sky_fraction * 100.0,
+                s.applies
+            );
+        }
+        return Ok(());
+    }
+
     // ── Calibration: a separate flow ──
     if let Some(calib_out) = &cli.calibrate_out {
         let mut session = solver_of(None)?.new_calibration_session()?;
@@ -457,6 +488,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         base.refine_scale = !cli.no_refine_scale;
         base.spread_wide = !cli.no_spread;
         base.solve_centre = !cli.no_centre;
+        base.sky_mask = !cli.no_sky_mask;
 
         // Observation time and place: the command line first, then the header (FITS/XISF time,
         // EXIF time with its zone and GPS position), as the library's file entries do
@@ -728,6 +760,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             num_centroids: out.centroids.len(),
             median_elongation: out.median_elongation,
             solution,
+            sky_masked: out.sky_masked,
             extract_ms: out.timing.extract_ms,
             total_ms: t0.elapsed().as_secs_f32() * 1000.0,
         };
@@ -746,14 +779,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             r.solution
                 .as_ref()
                 .map(|s| format!(
-                    ", ra={:.3} dec={:.3} fov={:.1} matches={} rmse={:.0}\"{}{}",
+                    ", ra={:.3} dec={:.3} fov={:.1} matches={} rmse={:.0}\"{}{}{}",
                     s.ra_deg,
                     s.dec_deg,
                     s.fov_deg,
                     s.num_matches,
                     s.rmse_arcsec,
                     if s.scale_refined { " scale" } else { "" },
-                    if s.lens_fitted { " lens" } else { "" }
+                    if s.lens_fitted { " lens" } else { "" },
+                    if out.sky_masked { " sky-masked" } else { "" }
                 ))
                 .unwrap_or_default()
         );

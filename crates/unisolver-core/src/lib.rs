@@ -64,4 +64,45 @@ pub mod test_support {
     pub fn wxyz(q: &numeris::Quaternion<f32>) -> [f32; 4] {
         crate::quat::quat_to_wxyz(q)
     }
+
+    /// Timings and verdict of the sky mask on one frame (tooling hook, not API)
+    #[derive(Clone, Copy, Debug)]
+    pub struct SkyMaskStats {
+        /// One extraction of the frame with the given profile
+        pub extract_ms: f32,
+        pub build_ms: f32,
+        pub fill_ms: f32,
+        pub sky_fraction: f32,
+        pub applies: bool,
+    }
+
+    /// Times extraction, mask build and fill; fills whether or not the mask applies
+    pub fn sky_mask_stats(
+        frame: &crate::Frame,
+        profile: crate::ExtractionProfile,
+    ) -> crate::Result<SkyMaskStats> {
+        let pool = crate::solver::build_pool()?;
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
+        let t = std::time::Instant::now();
+        crate::solver::extract_frame(frame, &profile.resolve(), &pool)?;
+        let extract_ms = ms(t);
+        let t = std::time::Instant::now();
+        let mask = crate::skymask::build(frame)?;
+        let build_ms = ms(t);
+        let t = std::time::Instant::now();
+        crate::skymask::fill(frame, &mask)?;
+        let fill_ms = ms(t);
+        Ok(SkyMaskStats {
+            extract_ms,
+            build_ms,
+            fill_ms,
+            sky_fraction: mask.sky_fraction(),
+            applies: mask.applies(),
+        })
+    }
+
+    /// The sky-masked copy of a frame, ignoring the applicability gate
+    pub fn sky_masked_frame(frame: &crate::Frame) -> crate::Result<crate::Frame> {
+        crate::skymask::fill(frame, &crate::skymask::build(frame)?)
+    }
 }

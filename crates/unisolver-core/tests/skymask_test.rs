@@ -256,3 +256,11 @@ fn the_pool_keeps_its_own_failure_when_the_mask_fails() {
         !matches!(r.outcome.status, SolveStatus::Ok) && !r.outcome.sky_masked && r.db.is_none()
     );
 }
+
+#[test]
+fn stats_time_both_steps() {
+    let s = unisolver_core::test_support::sky_mask_stats(&frame(), ExtractionProfile::CleanSensor)
+        .unwrap();
+    assert!(s.applies && s.build_ms > 0.0 && s.fill_ms > 0.0 && s.extract_ms > 0.0);
+    assert!((0.2..=0.4).contains(&s.sky_fraction), "{}", s.sky_fraction);
+}

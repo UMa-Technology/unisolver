@@ -443,7 +443,7 @@ impl Solver {
         if !crate::skymask::wanted(opts, fov) {
             return Ok(failed);
         }
-        if let Some(masked) = crate::skymask::masked_frame(frame)? {
+        if let Some(masked) = self.pool.install(|| crate::skymask::masked_frame(frame))? {
             let pass = crate::search::known_fov_fallback(opts.timeout_ms);
             let cfg = pass_config(opts, frame.width, frame.height, &pass)?;
             let (mut out, _) = self.extract_and_solve(
@@ -969,7 +969,7 @@ impl Solver {
         {
             return Ok(());
         }
-        let solved = match crate::skymask::masked_frame(frame)? {
+        let solved = match self.pool.install(|| crate::skymask::masked_frame(frame))? {
             Some(masked) => {
                 let (w, h) = (frame.width, frame.height);
                 // Informed by the first wide rung itself: a hint under 10° went with the rest

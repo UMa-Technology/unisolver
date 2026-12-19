@@ -582,7 +582,7 @@ impl SolverPool {
         if wide.is_empty() || !crate::skymask::wanted(base, fov) {
             return Ok(());
         }
-        let Some(masked) = crate::skymask::masked_frame(frame)? else {
+        let Some(masked) = self.rayon.install(|| crate::skymask::masked_frame(frame))? else {
             return Ok(());
         };
         // A new cache: the old one holds the original frame's detections

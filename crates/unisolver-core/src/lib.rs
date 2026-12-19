@@ -76,21 +76,24 @@ pub mod test_support {
         pub applies: bool,
     }
 
-    /// Times extraction, mask build and fill; fills whether or not the mask applies
+    /// Times extraction, mask build and fill; fills whether or not the mask applies. The
+    /// extraction runs once untimed first, so its time is a warm one like the other two; build
+    /// and fill run in the same thread pool as the extraction, as the solvers run them.
     pub fn sky_mask_stats(
         frame: &crate::Frame,
         profile: crate::ExtractionProfile,
     ) -> crate::Result<SkyMaskStats> {
         let pool = crate::solver::build_pool()?;
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
+        crate::solver::extract_frame(frame, &profile.resolve(), &pool)?;
         let t = std::time::Instant::now();
         crate::solver::extract_frame(frame, &profile.resolve(), &pool)?;
         let extract_ms = ms(t);
         let t = std::time::Instant::now();
-        let mask = crate::skymask::build(frame)?;
+        let mask = pool.install(|| crate::skymask::build(frame))?;
         let build_ms = ms(t);
         let t = std::time::Instant::now();
-        crate::skymask::fill(frame, &mask)?;
+        pool.install(|| crate::skymask::fill(frame, &mask))?;
         let fill_ms = ms(t);
         Ok(SkyMaskStats {
             extract_ms,

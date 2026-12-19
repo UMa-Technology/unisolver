@@ -11,15 +11,18 @@
 //! the noise is below it) is rough, and a block with a fifth of its 5×5 neighbourhood rough is
 //! foreground.
 //!
-//! The frame is read in bands of one block row, and the only large buffer is the binned
-//! image, a quarter of the pixels as `f32`: one byte per source pixel.
+//! The frame is read in bands of one block row, binned as it is read; no buffer spans the frame.
 //!
 //! [`fill`] then paints the foreground over: sky pixels keep their values, the rest become the
 //! sky background (smoothly continued from the sky blocks) plus noise of the sky's own level,
 //! so the star extractor sees open sky everywhere. The result is a 16-bit frame written band
 //! by band straight from the source rows.
+//!
+//! Both run their bands in parallel on the caller's rayon pool (the solvers call them inside
+//! their own), and neither result depends on the number of threads.
 use crate::frame::{Frame, PixelData};
 use crate::{CoreError, Result, SolveOptions};
+use rayon::prelude::*;
 
 /// Source pixels merged into one along each axis
 pub(crate) const BIN: usize = 2;
@@ -78,44 +81,179 @@ impl SkyMask {
     }
 }
 
-/// Smallest step of the frame's luma in source units: 1 for integer formats; 1/255 for floats
-/// that all lie within 0..1, which is how 8-bit images arrive as floats; otherwise 0. Noise below
-/// it is quantisation, and the roughness threshold does not follow it any lower. The floats are
-/// not required to sit on the k/255 steps: a colour JPEG arrives as RGB-weighted luminance, which
-/// falls between them, while its sky still moves in 8-bit steps (a float stack normalised to 0..1
-/// takes the 8-bit step too, which only leaves weak texture on it unmasked).
+/// Smallest step of the frame's luma in source units, given whether every value of a float
+/// frame lies within 0..1 (`unit`): 1 for integer formats; 1/255 for floats that all lie within
+/// 0..1, which is how 8-bit images arrive as floats; otherwise 0. Noise below it is quantisation,
+/// and the roughness threshold does not follow it any lower. The floats are not required to sit
+/// on the k/255 steps: a colour JPEG arrives as RGB-weighted luminance, which falls between them,
+/// while its sky still moves in 8-bit steps (a float stack normalised to 0..1 takes the 8-bit
+/// step too, which only leaves weak texture on it unmasked).
+fn step(pixels: &PixelData, unit: bool) -> f32 {
+    match pixels {
+        PixelData::LumaF32(_) if unit => 1.0 / 255.0,
+        PixelData::LumaF32(_) => 0.0,
+        PixelData::Luma8(_) | PixelData::Rgba8(_) | PixelData::Luma16(_) => 1.0,
+    }
+}
+
+/// The quantisation step of `frame` (see [`step`]) from a pass over its pixels; [`build`] takes
+/// it from its own pass instead
+#[cfg(test)]
 pub(crate) fn quantum(frame: &Frame) -> f32 {
-    let v = match &frame.pixels {
-        PixelData::Luma8(_) | PixelData::Rgba8(_) | PixelData::Luma16(_) => return 1.0,
-        PixelData::LumaF32(v) => v,
+    let PixelData::LumaF32(v) = &frame.pixels else {
+        return step(&frame.pixels, false);
     };
     let (w, h) = (frame.width as usize, frame.height as usize);
     let stride = frame.row_stride_bytes.map_or(w, |s| s as usize / 4);
     if w == 0 || h == 0 || stride < w || v.len() < stride * (h - 1) + w {
         return 0.0;
     }
-    let unit = (0..h).all(|y| {
-        v[y * stride..y * stride + w]
-            .iter()
-            .all(|x| (0.0..=1.0).contains(x))
-    });
-    if unit {
-        1.0 / 255.0
-    } else {
-        0.0
+    let unit = (0..h).all(|y| Range::of(&v[y * stride..y * stride + w]).unit);
+    step(&frame.pixels, unit)
+}
+
+/// `f32::total_cmp` order as an integer: keys compare as their floats do (selecting on keys
+/// picks the same values, faster)
+fn key(x: f32) -> i32 {
+    let b = x.to_bits() as i32;
+    b ^ (((b >> 31) as u32) >> 1) as i32
+}
+
+/// The float of a [`key`]
+fn unkey(k: i32) -> f32 {
+    f32::from_bits((k ^ (((k >> 31) as u32) >> 1) as i32) as u32)
+}
+
+/// 1.4826 × MAD of `v` (not empty), in `f32::total_cmp` order; `v` is reordered
+fn robust_sigma(v: &mut [i32]) -> f32 {
+    let mid = v.len() / 2;
+    let median = unkey(*v.select_nth_unstable(mid).1);
+    for k in v.iter_mut() {
+        *k = key((unkey(*k) - median).abs());
+    }
+    MAD_TO_SIGMA * unkey(*v.select_nth_unstable(mid).1)
+}
+
+/// The finite values of some pixels span `lo..=hi`; `unit` says whether every value (non-finite
+/// ones included) lies within 0..1
+#[derive(Clone, Copy)]
+struct Range {
+    lo: f32,
+    hi: f32,
+    unit: bool,
+}
+
+impl Range {
+    fn of(v: &[f32]) -> Range {
+        // On the bits, without branches: the range of the finite values by their keys (the
+        // same order, and no NaN to handle), and "within 0..1" as the bits of +0..=1 or -0
+        let (mut lo, mut hi, mut outside) = (i32::MAX, i32::MIN, 0u32);
+        for &x in v {
+            let b = x.to_bits();
+            let finite = b & 0x7fff_ffff < 0x7f80_0000;
+            lo = lo.min(if finite { key(x) } else { i32::MAX });
+            hi = hi.max(if finite { key(x) } else { i32::MIN });
+            outside |= u32::from(b > 0x3f80_0000) & u32::from(b != 0x8000_0000);
+        }
+        // i32::MAX and i32::MIN are keys of NaNs, never of a finite value
+        Range {
+            lo: if lo == i32::MAX {
+                f32::INFINITY
+            } else {
+                unkey(lo)
+            },
+            hi: if hi == i32::MIN {
+                f32::NEG_INFINITY
+            } else {
+                unkey(hi)
+            },
+            unit: outside == 0,
+        }
+    }
+
+    fn merge(self, other: Range) -> Range {
+        Range {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+            unit: self.unit && other.unit,
+        }
     }
 }
 
-/// Widen `[lo, hi]` over the finite values of `v`
-fn extend_range(v: &[f32], lo: &mut f32, hi: &mut f32) {
-    for &x in v.iter().filter(|x| x.is_finite()) {
-        *lo = lo.min(x);
-        *hi = hi.max(x);
+/// One worker's buffers while building: a band of luminance and its binned rows
+#[derive(Default)]
+struct BandBuffers {
+    luma: Vec<f32>,
+    binned: Vec<f32>,
+}
+
+/// Block row `br` of `frame`: the backgrounds of its blocks into `bg`, its noise samples (the
+/// [`key`]s of the residuals at every [`NOISE_STEP`]th binned pixel along each axis, row by row)
+/// into `res`, and the range of its pixels
+fn block_row(
+    frame: &Frame,
+    br: usize,
+    bg: &mut [f32],
+    res: &mut [i32],
+    buf: &mut BandBuffers,
+) -> Result<Range> {
+    let w = frame.width as usize;
+    let src_block = BIN * BLOCK;
+    let bw = bg.len() * BLOCK;
+    frame.to_luma_f32_rows_into(br * src_block, (br + 1) * src_block, &mut buf.luma)?;
+    let range = Range::of(&buf.luma);
+    // Bin 2×2 the part of the band the block grid covers
+    buf.binned.resize(BLOCK * bw, 0.0);
+    for (r, out) in buf.binned.chunks_exact_mut(bw).enumerate() {
+        let top = &buf.luma[2 * r * w..(2 * r + 1) * w];
+        let bottom = &buf.luma[(2 * r + 1) * w..(2 * r + 2) * w];
+        for (c, o) in out.iter_mut().enumerate() {
+            *o = 0.25 * (top[2 * c] + top[2 * c + 1] + bottom[2 * c] + bottom[2 * c + 1]);
+        }
     }
+    // Block backgrounds: the mean of the middle half of each block's values (selected on their
+    // keys, which reorder them exactly as the floats would be)
+    let mut keys = [0i32; BLOCK * BLOCK];
+    for (bc, b) in bg.iter_mut().enumerate() {
+        for (r, k) in keys.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
+            for (k, &v) in k
+                .iter_mut()
+                .zip(&buf.binned[r * bw + bc * BLOCK..][..BLOCK])
+            {
+                *k = key(v);
+            }
+        }
+        keys.select_nth_unstable(IQM_HI);
+        keys[..IQM_HI].select_nth_unstable(IQM_LO);
+        let mid: [f32; IQM_HI - IQM_LO] = std::array::from_fn(|i| unkey(keys[IQM_LO + i]));
+        *b = mid.iter().sum::<f32>() / mid.len() as f32;
+    }
+    // Noise samples: residuals from the block backgrounds
+    let first = (br * BLOCK).div_ceil(NOISE_STEP) * NOISE_STEP - br * BLOCK;
+    let per_row = bw.div_ceil(NOISE_STEP);
+    for (row, y) in res
+        .chunks_exact_mut(per_row)
+        .zip((first..BLOCK).step_by(NOISE_STEP))
+    {
+        let line = &buf.binned[y * bw..(y + 1) * bw];
+        for (o, x) in row.iter_mut().zip((0..bw).step_by(NOISE_STEP)) {
+            *o = key(line[x] - bg[x / BLOCK]);
+        }
+    }
+    Ok(range)
+}
+
+/// Side of the block neighbourhood (a 5×5 window)
+const SPAN: usize = 2 * NEIGHBOURHOOD + 1;
+
+/// The window rows (or columns) around block `i` of `n`, clamped at the edges of the grid
+fn window(i: usize, n: usize) -> [usize; SPAN] {
+    std::array::from_fn(|k| (i + k).saturating_sub(NEIGHBOURHOOD).min(n - 1))
 }
 
 /// The sky map of `frame`, read in bands of one block row. Frames under 5×5 blocks come back
-/// all sky (nothing to separate).
+/// all sky (nothing to separate). The block rows run in parallel on the current rayon pool;
+/// the map does not depend on how many threads it has.
 pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     if w == 0 || h == 0 {
@@ -123,8 +261,7 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
     }
     let src_block = BIN * BLOCK;
     let (cols, rows) = (w / src_block, h / src_block);
-    let min_blocks = 2 * NEIGHBOURHOOD + 1;
-    if cols < min_blocks || rows < min_blocks {
+    if cols < SPAN || rows < SPAN {
         return Ok(SkyMask {
             cols,
             rows,
@@ -136,95 +273,89 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
         });
     }
 
-    // Bin 2×2 band by band, over the part of the frame the block grid covers
-    let (bw, bh) = (cols * BLOCK, rows * BLOCK);
-    let mut binned = vec![0f32; bw * bh];
-    let mut band = Vec::new();
-    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    // Block rows in parallel: block backgrounds, noise samples, range. Each block row owns its
+    // slices of the outputs; the samples lie in row-major order, as one pass would take them.
+    let per_row = (cols * BLOCK).div_ceil(NOISE_STEP);
+    let sampled_rows = |br: usize| (br * BLOCK).div_ceil(NOISE_STEP);
+    let mut bg = vec![0f32; cols * rows];
+    let mut res = vec![0i32; sampled_rows(rows) * per_row];
+    let mut samples = Vec::with_capacity(rows);
+    let mut rest = res.as_mut_slice();
     for br in 0..rows {
-        frame.to_luma_f32_rows_into(br * src_block, (br + 1) * src_block, &mut band)?;
-        extend_range(&band, &mut lo, &mut hi);
-        for r in 0..BLOCK {
-            let top = &band[2 * r * w..(2 * r + 1) * w];
-            let bottom = &band[(2 * r + 1) * w..(2 * r + 2) * w];
-            let out = &mut binned[(br * BLOCK + r) * bw..(br * BLOCK + r + 1) * bw];
-            for (c, o) in out.iter_mut().enumerate() {
-                *o = 0.25 * (top[2 * c] + top[2 * c + 1] + bottom[2 * c] + bottom[2 * c + 1]);
-            }
-        }
+        let (band, tail) = rest.split_at_mut((sampled_rows(br + 1) - sampled_rows(br)) * per_row);
+        samples.push(band);
+        rest = tail;
     }
+    let ranges = bg
+        .par_chunks_mut(cols)
+        .zip(samples)
+        .enumerate()
+        .map_init(BandBuffers::default, |buf, (br, (bg, res))| {
+            block_row(frame, br, bg, res, buf)
+        })
+        .collect::<Result<Vec<Range>>>()?;
+    let mut range = ranges.into_iter().fold(
+        Range {
+            lo: f32::INFINITY,
+            hi: f32::NEG_INFINITY,
+            unit: true,
+        },
+        Range::merge,
+    );
     // The rows below the block grid count for the range too
     if rows * src_block < h {
+        let mut band = Vec::new();
         frame.to_luma_f32_rows_into(rows * src_block, h, &mut band)?;
-        extend_range(&band, &mut lo, &mut hi);
+        range = range.merge(Range::of(&band));
     }
-    drop(band);
-    if !(lo.is_finite() && hi.is_finite()) {
-        (lo, hi) = (0.0, 0.0);
-    }
+    let (lo, hi) = if range.lo.is_finite() && range.hi.is_finite() {
+        (range.lo, range.hi)
+    } else {
+        (0.0, 0.0)
+    };
 
-    // Block backgrounds: the mean of the middle half of each block's values
-    let mut bg = vec![0f32; cols * rows];
-    let mut vals = [0f32; BLOCK * BLOCK];
-    for br in 0..rows {
-        for bc in 0..cols {
-            for r in 0..BLOCK {
-                let start = (br * BLOCK + r) * bw + bc * BLOCK;
-                vals[r * BLOCK..(r + 1) * BLOCK].copy_from_slice(&binned[start..start + BLOCK]);
-            }
-            vals.select_nth_unstable_by(IQM_HI, f32::total_cmp);
-            vals[..IQM_HI].select_nth_unstable_by(IQM_LO, f32::total_cmp);
-            let mid = &vals[IQM_LO..IQM_HI];
-            bg[br * cols + bc] = mid.iter().sum::<f32>() / mid.len() as f32;
-        }
-    }
-
-    // Noise: MAD of a sparse sample of the residuals from the block backgrounds
-    let mut res = Vec::with_capacity((bw / NOISE_STEP + 1) * (bh / NOISE_STEP + 1));
-    for y in (0..bh).step_by(NOISE_STEP) {
-        for x in (0..bw).step_by(NOISE_STEP) {
-            res.push(binned[y * bw + x] - bg[(y / BLOCK) * cols + x / BLOCK]);
-        }
-    }
-    drop(binned);
-    let mid = res.len() / 2;
-    let median = *res.select_nth_unstable_by(mid, f32::total_cmp).1;
-    for r in res.iter_mut() {
-        *r = (*r - median).abs();
-    }
-    let noise = MAD_TO_SIGMA * *res.select_nth_unstable_by(mid, f32::total_cmp).1;
+    // Noise: MAD of the sparse sample of the residuals from the block backgrounds
+    let noise = robust_sigma(&mut res);
 
     // Rough blocks: background far from the neighbourhood median
-    let threshold = ROUGH_K * noise.max(quantum(frame)) / 4.0;
-    let span = 2 * NEIGHBOURHOOD + 1;
-    let window = |c: usize, r: usize| {
-        (0..span * span).map(move |i| {
-            let cc = (c + i % span).saturating_sub(NEIGHBOURHOOD).min(cols - 1);
-            let rr = (r + i / span).saturating_sub(NEIGHBOURHOOD).min(rows - 1);
-            rr * cols + cc
-        })
-    };
+    let threshold = ROUGH_K * noise.max(step(&frame.pixels, range.unit)) / 4.0;
+    let keys: Vec<i32> = bg.iter().map(|&b| key(b)).collect();
     let mut rough = vec![false; cols * rows];
-    let mut near = [0f32; 25];
-    for r in 0..rows {
-        for c in 0..cols {
-            for (n, i) in near.iter_mut().zip(window(c, r)) {
-                *n = bg[i];
+    rough.par_chunks_mut(cols).enumerate().for_each(|(r, out)| {
+        let near_rows = window(r, rows);
+        let mut near = [0i32; SPAN * SPAN];
+        for (c, o) in out.iter_mut().enumerate() {
+            let near_cols = window(c, cols);
+            for (n, k) in near.iter_mut().zip(0..SPAN * SPAN) {
+                *n = keys[near_rows[k / SPAN] * cols + near_cols[k % SPAN]];
             }
-            let med = *near
-                .select_nth_unstable_by(span * span / 2, f32::total_cmp)
-                .1;
-            rough[r * cols + c] = (bg[r * cols + c] - med).abs() > threshold;
+            // the middle of the sorted window (sorting 25 keys beats selecting among them)
+            near.sort_unstable();
+            let med = unkey(near[SPAN * SPAN / 2]);
+            *o = (bg[r * cols + c] - med).abs() > threshold;
         }
-    }
-    // Sky: a rough share of the neighbourhood below the limit
-    let mut sky = vec![false; cols * rows];
-    for r in 0..rows {
-        for c in 0..cols {
-            let n = window(c, r).filter(|&i| rough[i]).count();
-            sky[r * cols + c] = (n as f32) / ((span * span) as f32) < SKY_MAX_ROUGH;
-        }
-    }
+    });
+    // Sky: a rough share of the neighbourhood below the limit (the window is a product of its
+    // rows and columns, so the count runs along the rows and then down the columns)
+    let across: Vec<u8> = (0..rows * cols)
+        .map(|i| {
+            let (r, c) = (i / cols, i % cols);
+            window(c, cols)
+                .iter()
+                .filter(|&&cc| rough[r * cols + cc])
+                .count() as u8
+        })
+        .collect();
+    let sky = (0..rows * cols)
+        .map(|i| {
+            let (r, c) = (i / cols, i % cols);
+            let n: usize = window(r, rows)
+                .iter()
+                .map(|&rr| across[rr * cols + c] as usize)
+                .sum();
+            (n as f32) / ((SPAN * SPAN) as f32) < SKY_MAX_ROUGH
+        })
+        .collect();
     Ok(SkyMask {
         cols,
         rows,
@@ -240,10 +371,6 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
 pub(crate) const NOISE_SEED: u64 = 0x005e_ed0f_5ca7;
 /// Entries of the standard-normal table the fill noise is drawn from
 const NOISE_TABLE: usize = 4096;
-/// Foreground block backgrounds are relaxed until the largest change is under this share of
-/// the noise, or for at most this many sweeps
-const RELAX_TOLERANCE: f32 = 0.01;
-const RELAX_MAX_SWEEPS: usize = 300;
 /// The sky noise at source resolution is measured on every 7th pixel along each axis
 const SKY_NOISE_STEP: usize = 7;
 /// Source rows converted at a time while writing the filled frame
@@ -271,17 +398,200 @@ fn noise_table() -> Vec<f32> {
         .collect()
 }
 
+/// The relaxation stops once a cycle changes no block by this share of the noise (or of one
+/// output step, when the noise is below it, so never at 0): a cycle's change is about what is
+/// left to converge, a tenth of the noise is well under the noise the fill adds ...
+const RELAX_TOLERANCE: f32 = 0.1;
+/// ... or after this many cycles. Real frames (phone photos with a lit foreground over half the
+/// frame, a wide camera's ring of buildings) stop after 3 to 7, within a tenth of the sky noise
+/// of the converged field.
+const RELAX_CYCLES: usize = 10;
+/// Coarser grids are made until the longer side has this many cells or fewer ...
+const RELAX_COARSEST: usize = 4;
+/// ... and a cycle runs this many Gauss–Seidel sweeps on the smallest
+const RELAX_COARSEST_SWEEPS: usize = 32;
+
+/// A free cell of a relaxation grid: its index, its 4 neighbours (a missing one points one past
+/// the grid, at a value that stays 0), and one over the number of neighbours it has
+#[derive(Clone, Copy)]
+struct Cell {
+    at: u32,
+    near: [u32; 4],
+    inv: f32,
+}
+
+/// How a free cell exchanges with the grid above: the cell above it, which gathers its residual,
+/// and the four cells around its centre there, whose correction it takes bilinearly (`fx`, `fy`:
+/// the weights of the right and the lower ones)
+#[derive(Clone, Copy)]
+struct Link {
+    parent: u32,
+    taps: [u32; 4],
+    fx: f32,
+    fy: f32,
+}
+
+/// One level of the relaxation's multigrid. Its free cells come with an even x + y first, then
+/// odd, so a sweep updates each half from the other (no cell waits on the one before it); the
+/// held cells keep their value.
+struct Grid {
+    cols: usize,
+    rows: usize,
+    held: Vec<bool>,
+    cells: Vec<Cell>,
+    links: Vec<Link>,
+}
+
+impl Grid {
+    fn new(cols: usize, rows: usize, held: Vec<bool>) -> Grid {
+        let past = (cols * rows) as u32;
+        let (up_cols, up_rows) = (cols.div_ceil(2), rows.div_ceil(2));
+        // A cell's centre on the grid above: the cells around it and the weight of the far one
+        let taps = |n: usize, up: usize| -> Vec<(usize, usize, f32)> {
+            (0..n)
+                .map(|p| {
+                    let t = ((p as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (up - 1) as f32);
+                    let i0 = t as usize;
+                    (i0, (i0 + 1).min(up - 1), t - i0 as f32)
+                })
+                .collect()
+        };
+        let (across, down) = (taps(cols, up_cols), taps(rows, up_rows));
+        let mut halves: [(Vec<Cell>, Vec<Link>); 2] = Default::default();
+        for r in 0..rows {
+            for c in (0..cols).filter(|&c| !held[r * cols + c]) {
+                let i = r * cols + c;
+                let near = [
+                    (c + 1 < cols).then(|| i + 1),
+                    (r > 0).then(|| i - cols),
+                    (r + 1 < rows).then(|| i + cols),
+                    (c > 0).then(|| i - 1),
+                ];
+                let ((c0, c1, fx), (r0, r1, fy)) = (across[c], down[r]);
+                let (cells, links) = &mut halves[(r + c) % 2];
+                cells.push(Cell {
+                    at: i as u32,
+                    near: near.map(|j| j.map_or(past, |j| j as u32)),
+                    inv: 1.0 / near.iter().flatten().count() as f32,
+                });
+                links.push(Link {
+                    parent: ((r / 2) * up_cols + c / 2) as u32,
+                    taps: [
+                        r0 * up_cols + c0,
+                        r0 * up_cols + c1,
+                        r1 * up_cols + c0,
+                        r1 * up_cols + c1,
+                    ]
+                    .map(|j| j as u32),
+                    fx,
+                    fy,
+                });
+            }
+        }
+        let [(mut cells, mut links), (odd_cells, odd_links)] = halves;
+        cells.extend(odd_cells);
+        links.extend(odd_links);
+        Grid {
+            cols,
+            rows,
+            held,
+            cells,
+            links,
+        }
+    }
+
+    /// The grid above: 2×2 cells merged. A merged cell over any held cell is held, its
+    /// correction 0 as at the sky, so every level stays anchored to the sky.
+    fn coarser(&self) -> Grid {
+        let (cols, rows) = (self.cols.div_ceil(2), self.rows.div_ceil(2));
+        let mut held = vec![false; cols * rows];
+        for (r, line) in self.held.chunks_exact(self.cols).enumerate() {
+            for (c, _) in line.iter().enumerate().filter(|(_, &h)| h) {
+                held[(r / 2) * cols + c / 2] = true;
+            }
+        }
+        Grid::new(cols, rows, held)
+    }
+
+    /// `sweeps` Gauss–Seidel sweeps of `u` towards (mean of the neighbours) − `f`
+    fn smooth(&self, u: &mut [f32], f: &[f32], sweeps: usize) {
+        for _ in 0..sweeps {
+            for &Cell { at, near, inv } in &self.cells {
+                let [a, b, c, d] = near.map(|j| u[j as usize]);
+                u[at as usize] = (a + b + c + d) * inv - f[at as usize];
+            }
+        }
+    }
+
+    /// Adds the residual of every free cell to the cell above it (in `up`)
+    fn restrict(&self, u: &[f32], f: &[f32], up: &mut [f32]) {
+        for (&Cell { at, near, inv }, link) in self.cells.iter().zip(&self.links) {
+            let [a, b, c, d] = near.map(|j| u[j as usize]);
+            let i = at as usize;
+            up[link.parent as usize] += f[i] - ((a + b + c + d) * inv - u[i]);
+        }
+    }
+
+    /// Adds to every free cell the correction `e` of the grid above, interpolated at its centre
+    fn correct(&self, u: &mut [f32], e: &[f32]) {
+        for (cell, link) in self.cells.iter().zip(&self.links) {
+            let [a, b, c, d] = link.taps.map(|j| e[j as usize]);
+            let (top, bottom) = (a + (b - a) * link.fx, c + (d - c) * link.fx);
+            u[cell.at as usize] += top + (bottom - top) * link.fy;
+        }
+    }
+}
+
+/// One W-cycle on `grids[0]`: a sweep, the residual's correction from the grids above (each
+/// solved by two cycles of its own), a sweep. `work` holds a correction and a right-hand side
+/// for each grid above, one past the grid each.
+fn w_cycle(grids: &[Grid], u: &mut [f32], f: &[f32], work: &mut [(Vec<f32>, Vec<f32>)]) {
+    let [grid, rest @ ..] = grids else {
+        return;
+    };
+    let ([(e, r), ..], above) = work.split_at_mut(1.min(work.len())) else {
+        grid.smooth(u, f, RELAX_COARSEST_SWEEPS);
+        return;
+    };
+    grid.smooth(u, f, 1);
+    e.fill(0.0);
+    r.fill(0.0);
+    grid.restrict(u, f, r);
+    for _ in 0..2 {
+        w_cycle(rest, e, r, above);
+    }
+    grid.correct(u, e);
+    grid.smooth(u, f, 1);
+}
+
 /// Block backgrounds with the foreground blocks continued from the sky: sky blocks keep their
 /// own value, every other block relaxes to the mean of its 4 neighbours, so the foreground gets
-/// a smooth surface that meets the sky at its edge.
-fn relaxed_field(mask: &SkyMask) -> Vec<f32> {
+/// a smooth surface that meets the sky at its edge. Each block starts from the nearest sky
+/// block's value; plain sweeps would then spread the sky inward about a block per sweep, so
+/// multigrid cycles over 2×-coarsened grids carry it across the foreground instead, and a few
+/// cycles converge. Also returns the cycles run (none without sky or foreground).
+fn relaxed_field(mask: &SkyMask) -> (Vec<f32>, usize) {
     let (cols, rows) = (mask.cols, mask.rows);
-    // Start from the nearest sky block's value (a breadth-first spread over the grid), so the
-    // sweeps below only smooth what is left and converge well inside the sweep limit
+    let sky = |c: usize, r: usize| mask.sky[r * cols + c];
+    // Start from the nearest sky block's value (a breadth-first spread over the grid from the
+    // sky blocks at the edge of the foreground)
     let mut field = mask.bg.clone();
     let mut seen = mask.sky.clone();
-    let mut queue: std::collections::VecDeque<usize> =
-        (0..cols * rows).filter(|&i| mask.sky[i]).collect();
+    let mut queue: std::collections::VecDeque<usize> = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .filter(|&(c, r)| {
+            sky(c, r)
+                && ((c > 0 && !sky(c - 1, r))
+                    || (c + 1 < cols && !sky(c + 1, r))
+                    || (r > 0 && !sky(c, r - 1))
+                    || (r + 1 < rows && !sky(c, r + 1)))
+        })
+        .map(|(c, r)| r * cols + c)
+        .collect();
+    if queue.is_empty() {
+        // all sky, or no sky to continue from: the blocks keep their own backgrounds
+        return (field, 0);
+    }
     while let Some(i) = queue.pop_front() {
         let (c, r) = (i % cols, i / cols);
         let near = [
@@ -298,42 +608,45 @@ fn relaxed_field(mask: &SkyMask) -> Vec<f32> {
             }
         }
     }
-    let tolerance = RELAX_TOLERANCE * mask.noise;
-    for _ in 0..RELAX_MAX_SWEEPS {
-        let mut change = 0.0f32;
-        for r in 0..rows {
-            for c in 0..cols {
-                let i = r * cols + c;
-                if mask.sky[i] {
-                    continue;
-                }
-                let (mut acc, mut k) = (0.0f32, 0.0f32);
-                if c > 0 {
-                    acc += field[i - 1];
-                    k += 1.0;
-                }
-                if c + 1 < cols {
-                    acc += field[i + 1];
-                    k += 1.0;
-                }
-                if r > 0 {
-                    acc += field[i - cols];
-                    k += 1.0;
-                }
-                if r + 1 < rows {
-                    acc += field[i + cols];
-                    k += 1.0;
-                }
-                let new = acc / k;
-                change = change.max((new - field[i]).abs());
-                field[i] = new;
-            }
+    let mut grids = vec![Grid::new(cols, rows, mask.sky.clone())];
+    while let Some(top) = grids.last().filter(|g| g.cols.max(g.rows) > RELAX_COARSEST) {
+        let up = top.coarser();
+        if up.cells.is_empty() {
+            break;
+        }
+        grids.push(up);
+    }
+    let mut work: Vec<(Vec<f32>, Vec<f32>)> = grids[1..]
+        .iter()
+        .map(|g| {
+            (
+                vec![0f32; g.cols * g.rows + 1],
+                vec![0f32; g.cols * g.rows + 1],
+            )
+        })
+        .collect();
+    // One output step (see `fill`) keeps the tolerance above 0 on a noise-free frame
+    let tolerance = RELAX_TOLERANCE * mask.noise.max((mask.hi - mask.lo) / 65535.0);
+    field.push(0.0);
+    let zero = vec![0f32; field.len()];
+    let free = &grids[0].cells;
+    let mut before: Vec<f32> = free.iter().map(|c| field[c.at as usize]).collect();
+    let mut cycles = 0;
+    while cycles < RELAX_CYCLES {
+        cycles += 1;
+        w_cycle(&grids, &mut field, &zero, &mut work);
+        let mut change = 0f32;
+        for (b, c) in before.iter_mut().zip(free) {
+            let v = field[c.at as usize];
+            change = change.max((v - *b).abs());
+            *b = v;
         }
         if change < tolerance {
             break;
         }
     }
-    field
+    field.pop();
+    (field, cycles)
 }
 
 /// Bilinear interpolation of the block field at source pixels. Block centres sit at
@@ -355,6 +668,128 @@ struct ColumnTap {
     frac: f32,
     block: u32,
     hash: u32,
+}
+
+/// Source columns `start..end` of one block column whose surface comes from the same two block
+/// columns
+struct Run {
+    start: usize,
+    end: usize,
+    block: usize,
+    c0: u32,
+    c1: u32,
+}
+
+/// Source luminance to the filled frame's 16 bits: `lo` maps to 0, each unit to `scale` steps
+#[derive(Clone, Copy)]
+struct Map {
+    lo: f32,
+    scale: f32,
+    /// Only float pixels can be non-finite
+    float: bool,
+}
+
+impl Map {
+    fn new(frame: &Frame, mask: &SkyMask) -> Map {
+        Map {
+            lo: mask.lo,
+            scale: if mask.hi > mask.lo {
+                65535.0 / (mask.hi - mask.lo)
+            } else {
+                0.0
+            },
+            float: matches!(frame.pixels, PixelData::LumaF32(_)),
+        }
+    }
+
+    #[inline]
+    fn to_u16(self, v: f32) -> u16 {
+        ((v - self.lo) * self.scale).round().clamp(0.0, 65535.0) as u16
+    }
+
+    /// `src` mapped into `dst`; whether every pixel was finite
+    fn pixels(self, src: &[f32], dst: &mut [u16]) -> bool {
+        for (o, &v) in dst.iter_mut().zip(src) {
+            *o = self.to_u16(v);
+        }
+        !self.float || src.iter().fold(0u32, |n, v| n | u32::from(!v.is_finite())) == 0
+    }
+}
+
+/// What [`fill`] paints the foreground with
+struct Painter {
+    map: Map,
+    /// The noise draws at the sky's level
+    noise: [f32; NOISE_TABLE],
+    /// Along a row, the runs of columns that share a block and the two block columns the
+    /// surface comes from; per column, the weight of the second and the column's noise hash
+    runs: Vec<Run>,
+    frac: Vec<f32>,
+    hash: Vec<u16>,
+}
+
+impl Painter {
+    fn new(map: Map, surface: &Surface, sigma: f32) -> Painter {
+        let table = noise_table();
+        let mut runs: Vec<Run> = Vec::new();
+        for (x, t) in surface.x.iter().enumerate() {
+            match runs.last_mut() {
+                Some(run) if (run.block, run.c0, run.c1) == (t.block as usize, t.c0, t.c1) => {
+                    run.end = x + 1
+                }
+                _ => runs.push(Run {
+                    start: x,
+                    end: x + 1,
+                    block: t.block as usize,
+                    c0: t.c0,
+                    c1: t.c1,
+                }),
+            }
+        }
+        Painter {
+            map,
+            noise: std::array::from_fn(|i| sigma * table[i]),
+            runs,
+            frac: surface.x.iter().map(|t| t.frac).collect(),
+            hash: surface.x.iter().map(|t| (t.hash >> 20) as u16).collect(),
+        }
+    }
+
+    /// Paints row `y` of `dst` (already mapped from the source): its foreground, and given the
+    /// source row `src`, its non-finite pixels, become the surface (`surface`, at the block
+    /// columns) plus noise
+    fn row(&self, y: usize, surface: &[f32], sky: &[bool], src: Option<&[f32]>, dst: &mut [u16]) {
+        let map = self.map;
+        // The noise index (hash(x) ^ hash(y)) >> 20, its two halves shifted apart
+        let ybits = ((y as u32).wrapping_mul(0x85EB_CA6B) >> 20) as u16;
+        let ground = |a: f32, d: f32, f: f32, h: u16| {
+            map.to_u16(a + d * f + self.noise[usize::from(h ^ ybits) & (NOISE_TABLE - 1)])
+        };
+        for run in &self.runs {
+            let open = sky[run.block];
+            if open && src.is_none() {
+                continue;
+            }
+            // the surface along the run: a + (b − a) × weight
+            let a = surface[run.c0 as usize];
+            let d = surface[run.c1 as usize] - a;
+            let span = run.start..run.end;
+            let (frac, hash) = (&self.frac[span.clone()], &self.hash[span.clone()]);
+            let dst = &mut dst[span.clone()];
+            match src {
+                Some(src) if open => {
+                    for (k, _) in src[span].iter().enumerate().filter(|(_, v)| !v.is_finite()) {
+                        dst[k] = ground(a, d, frac[k], hash[k]);
+                    }
+                }
+                _ => {
+                    for ((o, &f), &h) in dst.iter_mut().zip(frac).zip(hash) {
+                        *o = ground(a, d, f, h);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Lower block index and the weight of the upper one at source coordinate `p`
@@ -407,43 +842,51 @@ impl<'a> Surface<'a> {
     }
 }
 
+/// The sky flags of the block row source row `y` falls in
+fn sky_row(mask: &SkyMask, y: usize) -> &[bool] {
+    let r = (y / (BIN * BLOCK)).min(mask.rows - 1);
+    &mask.sky[r * mask.cols..(r + 1) * mask.cols]
+}
+
 /// Robust sigma of the sky at source resolution: the MAD of the sampled differences between
-/// sky-block pixels and the surface. (The mask's own noise is that of 2×2-binned pixels.)
+/// sky-block pixels and the surface. (The mask's own noise is that of 2×2-binned pixels.) The
+/// sampled rows run in parallel; their samples are taken in row order.
 fn source_sky_noise(frame: &Frame, mask: &SkyMask, surface: &Surface) -> Result<f32> {
     let (w, h) = (frame.width as usize, frame.height as usize);
-    let mut res = Vec::new();
-    let mut line = Vec::new();
-    let mut row = vec![0f32; mask.cols];
-    for y in (0..h).step_by(SKY_NOISE_STEP) {
-        let sky_row = &mask.sky[(y / (BIN * BLOCK)).min(mask.rows - 1) * mask.cols..];
-        if !sky_row[..mask.cols].iter().any(|&s| s) {
-            continue;
-        }
-        frame.to_luma_f32_rows_into(y, y + 1, &mut line)?;
-        surface.row(y, &mut row);
-        for x in (0..w).step_by(SKY_NOISE_STEP) {
-            let v = line[x];
-            if sky_row[surface.x[x].block as usize] && v.is_finite() {
-                res.push(v - surface.at(&row, x));
-            }
-        }
-    }
+    let rows: Vec<usize> = (0..h)
+        .step_by(SKY_NOISE_STEP)
+        .filter(|&y| sky_row(mask, y).contains(&true))
+        .collect();
+    let per_row = rows
+        .par_iter()
+        .map_init(
+            || (Vec::new(), vec![0f32; mask.cols]),
+            |(line, row), &y| -> Result<Vec<i32>> {
+                frame.to_luma_f32_rows_into(y, y + 1, line)?;
+                surface.row(y, row);
+                let sky = sky_row(mask, y);
+                Ok((0..w)
+                    .step_by(SKY_NOISE_STEP)
+                    .filter(|&x| sky[surface.x[x].block as usize] && line[x].is_finite())
+                    .map(|x| key(line[x] - surface.at(row, x)))
+                    .collect())
+            },
+        )
+        .collect::<Result<Vec<_>>>()?;
+    let mut res = per_row.concat();
     if res.is_empty() {
         // no sky sample: take the binned noise as white and scale it back to source pixels
         return Ok(mask.noise * BIN as f32);
     }
-    let mid = res.len() / 2;
-    let median = *res.select_nth_unstable_by(mid, f32::total_cmp).1;
-    for r in res.iter_mut() {
-        *r = (*r - median).abs();
-    }
-    Ok(MAD_TO_SIGMA * *res.select_nth_unstable_by(mid, f32::total_cmp).1)
+    Ok(robust_sigma(&mut res))
 }
 
 /// The frame with its foreground painted over: sky pixels keep their values, every other pixel
 /// (and any non-finite one) becomes the sky background surface plus noise of the sky's own
 /// level. Luma16, the size of `frame`, with source luminance `[lo, hi]` mapped to 0..65535.
 /// The source is read in bands and the output written directly: no full-frame float buffer.
+/// The bands run in parallel on the current rayon pool; every pixel depends only on its own
+/// position, so the frame is the same byte for byte whatever the number of threads.
 pub(crate) fn fill(frame: &Frame, mask: &SkyMask) -> Result<Frame> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     if w == 0 || h == 0 {
@@ -452,39 +895,49 @@ pub(crate) fn fill(frame: &Frame, mask: &SkyMask) -> Result<Frame> {
     if mask.cols == 0 || mask.rows == 0 {
         return Err(CoreError::InvalidInput("sky map has no blocks".into()));
     }
-    let field = relaxed_field(mask);
-    let surface = Surface::new(&field, mask.cols, mask.rows, w);
-    let sigma = source_sky_noise(frame, mask, &surface)?;
-    let table = noise_table();
-    let scale = if mask.hi > mask.lo {
-        65535.0 / (mask.hi - mask.lo)
-    } else {
-        0.0
-    };
-    let to_u16 = |v: f32| ((v - mask.lo) * scale).round().clamp(0.0, 65535.0) as u16;
-
+    // Sky pixels keep their values, so every pixel is mapped to 16 bits while the surface
+    // relaxes; the foreground is painted over once the surface and the sky noise are known
+    let map = Map::new(frame, mask);
     let mut out = vec![0u16; w * h];
-    let mut band = Vec::new();
-    let mut row = vec![0f32; mask.cols];
-    for y0 in (0..h).step_by(FILL_BAND) {
-        let y1 = (y0 + FILL_BAND).min(h);
-        frame.to_luma_f32_rows_into(y0, y1, &mut band)?;
-        for y in y0..y1 {
-            let sky_row = &mask.sky[(y / (BIN * BLOCK)).min(mask.rows - 1) * mask.cols..];
-            surface.row(y, &mut row);
-            let ybits = (y as u32).wrapping_mul(0x85EB_CA6B);
-            let src = &band[(y - y0) * w..(y - y0 + 1) * w];
-            let dst = &mut out[y * w..(y + 1) * w];
-            for (x, (o, &v)) in dst.iter_mut().zip(src).enumerate() {
-                *o = if sky_row[surface.x[x].block as usize] && v.is_finite() {
-                    to_u16(v)
-                } else {
-                    let idx = ((surface.x[x].hash ^ ybits) >> 20) as usize;
-                    to_u16(surface.at(&row, x) + sigma * table[idx])
-                };
-            }
-        }
-    }
+    let (relaxed, finite) = rayon::join(
+        || -> Result<(Vec<f32>, f32)> {
+            let (field, _) = relaxed_field(mask);
+            let sigma =
+                source_sky_noise(frame, mask, &Surface::new(&field, mask.cols, mask.rows, w))?;
+            Ok((field, sigma))
+        },
+        || -> Result<Vec<bool>> {
+            out.par_chunks_mut(FILL_BAND * w)
+                .enumerate()
+                .map_init(Vec::new, |band, (i, out)| -> Result<bool> {
+                    let y0 = i * FILL_BAND;
+                    frame.to_luma_f32_rows_into(y0, y0 + out.len() / w, band)?;
+                    Ok(map.pixels(band, out))
+                })
+                .collect()
+        },
+    );
+    let ((field, sigma), finite) = (relaxed?, finite?);
+    let surface = Surface::new(&field, mask.cols, mask.rows, w);
+    let painter = Painter::new(map, &surface, sigma);
+    out.par_chunks_mut(FILL_BAND * w)
+        .enumerate()
+        .try_for_each_init(
+            || (Vec::new(), vec![0f32; mask.cols]),
+            |(band, row), (i, out)| -> Result<()> {
+                let y0 = i * FILL_BAND;
+                // The source again only where a non-finite pixel is to be painted over
+                if !finite[i] {
+                    frame.to_luma_f32_rows_into(y0, y0 + out.len() / w, band)?;
+                }
+                for (k, (y, dst)) in (y0..).zip(out.chunks_exact_mut(w)).enumerate() {
+                    surface.row(y, row);
+                    let src = (!finite[i]).then(|| &band[k * w..(k + 1) * w]);
+                    painter.row(y, row, sky_row(mask, y), src, dst);
+                }
+                Ok(())
+            },
+        )?;
     Ok(Frame {
         width: frame.width,
         height: frame.height,
@@ -612,23 +1065,41 @@ mod tests {
     fn textured_frame() -> Frame {
         let mut rng = Rng(1);
         f32_frame(1024, 768, |x, y| {
-            let mut v = sky_level(x) + 4.0 * rng.gauss();
+            let v = sky_level(x) + 4.0 * rng.gauss();
             if x >= 512 {
-                let tau = std::f32::consts::TAU;
-                v += 600.0
-                    + 150.0 * (tau * x as f32 / 40.0).sin()
-                    + 150.0 * (tau * y as f32 / 40.0).sin();
-                let (i, j) = (x / 12, y / 12);
-                let radius = 1.5 + ((i + j) % 6) as f32 / 2.0 + 1.0;
-                let (dx, dy) = (
-                    x as f32 - (i * 12 + 6) as f32,
-                    y as f32 - (j * 12 + 6) as f32,
-                );
-                if dx * dx + dy * dy <= radius * radius {
-                    v += 400.0;
-                }
+                textured(v, x, y)
+            } else {
+                v
             }
-            v
+        })
+    }
+
+    /// `v` with the foreground texture of the textured frames at (x, y): +600, the two
+    /// sinusoids and the blobs
+    fn textured(mut v: f32, x: usize, y: usize) -> f32 {
+        let tau = std::f32::consts::TAU;
+        v += 600.0 + 150.0 * (tau * x as f32 / 40.0).sin() + 150.0 * (tau * y as f32 / 40.0).sin();
+        let (i, j) = (x / 12, y / 12);
+        let radius = 1.5 + ((i + j) % 6) as f32 / 2.0 + 1.0;
+        let (dx, dy) = (
+            x as f32 - (i * 12 + 6) as f32,
+            y as f32 - (j * 12 + 6) as f32,
+        );
+        if dx * dx + dy * dy <= radius * radius {
+            v += 400.0;
+        }
+        v
+    }
+
+    /// 1024×768 LumaF32 without any noise: a flat sky of 1000 left of x = 640 and the textured
+    /// foreground right of it. Most noise samples fall on the flat sky, so the noise estimate is 0.
+    fn noise_free_frame() -> Frame {
+        f32_frame(1024, 768, |x, y| {
+            if x >= 640 {
+                textured(1000.0, x, y)
+            } else {
+                1000.0
+            }
         })
     }
 
@@ -925,5 +1396,54 @@ mod tests {
         // filled with background plus noise: near the neighbours, not 0 or 65535
         let near = px[10 * 1024 + 20] as f32;
         assert!((px[10 * 1024 + 10] as f32 - near).abs() < 2000.0);
+    }
+
+    /// `f`, run inside a rayon pool of `threads` threads
+    fn with_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    #[test]
+    fn build_does_not_depend_on_the_thread_count() {
+        let f = textured_frame();
+        let (a, b) = (
+            with_threads(1, || build(&f).unwrap()),
+            with_threads(4, || build(&f).unwrap()),
+        );
+        assert_eq!(a.sky, b.sky);
+        let bits = |m: &SkyMask| -> Vec<u32> { m.bg.iter().map(|v| v.to_bits()).collect() };
+        assert_eq!(bits(&a), bits(&b));
+        let scalars = |m: &SkyMask| [m.noise, m.lo, m.hi].map(f32::to_bits);
+        assert_eq!(scalars(&a), scalars(&b));
+    }
+
+    #[test]
+    fn fill_does_not_depend_on_the_thread_count() {
+        let f = textured_frame();
+        let m = build(&f).unwrap();
+        let (a, b) = (
+            with_threads(1, || fill(&f, &m).unwrap()),
+            with_threads(4, || fill(&f, &m).unwrap()),
+        );
+        assert_eq!(u16_pixels(&a), u16_pixels(&b));
+    }
+
+    #[test]
+    fn relaxation_stops_when_noise_is_zero() {
+        let f = noise_free_frame();
+        let m = build(&f).unwrap();
+        assert_eq!(m.noise, 0.0);
+        assert!(m.applies());
+        let (field, cycles) = relaxed_field(&m);
+        // stopped by its tolerance, not by the cycle limit
+        assert!(cycles < RELAX_CYCLES, "{cycles} cycles");
+        // the foreground continues the flat sky, and the frame fills
+        let worst = field.iter().map(|v| (v - 1000.0).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.01, "{worst}");
+        assert!(fill(&f, &m).is_ok());
     }
 }

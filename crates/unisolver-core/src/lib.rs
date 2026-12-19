@@ -30,10 +30,8 @@ pub mod satellites;
 mod scale;
 mod search;
 pub mod sky;
-pub mod solver;
-// The solve paths use the sky map from the fallback onward
-#[allow(dead_code)]
 mod skymask;
+pub mod solver;
 mod spread;
 
 pub use aberration::days_since_j2000;

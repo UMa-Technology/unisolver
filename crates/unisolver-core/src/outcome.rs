@@ -160,6 +160,11 @@ pub struct SolveOutcome {
     /// reaches 1° without it). None for frames and files without a position.
     #[serde(default)]
     pub observer: Option<crate::Observer>,
+    /// The solution came from the frame with its lit foreground masked
+    /// (`SolveOptions::sky_mask`): `centroids` are that frame's detections, in the same pixel
+    /// coordinates as the frame given. False when the solve failed.
+    #[serde(default)]
+    pub sky_masked: bool,
 }
 
 /// Axis ratio √(λmax/λmin) from the extraction's second-moment covariance.

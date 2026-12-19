@@ -591,6 +591,7 @@ impl SolverPool {
             median_elongation: ext.median_elongation,
             observation_unix_ms: None,
             observer: None,
+            sky_masked: false,
         }))
     }
 

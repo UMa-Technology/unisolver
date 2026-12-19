@@ -62,6 +62,8 @@ fn solver() -> Solver {
 fn the_brightest_100_are_all_foreground() {
     let mut o = SolveOptions::new(30.0);
     o.spread_wide = false;
+    // The sky-mask fallback would paint the corner over and solve the frame (see skymask_test)
+    o.sky_mask = false;
     let out = solver().solve(&frame(), &o).unwrap();
     assert!(!matches!(out.status, SolveStatus::Ok), "{:?}", out.status);
     assert_eq!(out.centroids.len(), 100);

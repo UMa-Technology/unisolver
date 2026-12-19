@@ -92,8 +92,6 @@ pub(crate) fn schedule(
 /// The sky-mask fallback's short search: the first stage (the likeliest rung with 28 pattern
 /// stars), the two sweep rungs with 24, and, when the first rung is an informed guess, its
 /// hinted probe. Nothing else: no deep probe on the other rungs, no thorough pass.
-// The sky-mask fallback calls this from the next commit on; Task 4 removes the allow.
-#[allow(dead_code)]
 pub(crate) fn fallback_schedule(
     rungs: usize,
     timeout_ms: Option<u64>,

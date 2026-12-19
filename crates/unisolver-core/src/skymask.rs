@@ -19,7 +19,7 @@
 //! so the star extractor sees open sky everywhere. The result is a 16-bit frame written band
 //! by band straight from the source rows.
 use crate::frame::{Frame, PixelData};
-use crate::{CoreError, Result};
+use crate::{CoreError, Result, SolveOptions};
 
 /// Source pixels merged into one along each axis
 pub(crate) const BIN: usize = 2;
@@ -492,6 +492,13 @@ pub(crate) fn fill(frame: &Frame, mask: &SkyMask) -> Result<Frame> {
     })
 }
 
+/// Whether a failed solve with `opts` at a horizontal FOV of `fov_deg` takes the fallback:
+/// switched on (`SolveOptions::sky_mask`), blind (no tracking hint) and wide (the threshold of the
+/// spread centroids, [`crate::spread::MIN_FOV_DEG`])
+pub(crate) fn wanted(opts: &SolveOptions, fov_deg: f32) -> bool {
+    opts.sky_mask && opts.attitude_hint.is_none() && fov_deg >= crate::spread::MIN_FOV_DEG
+}
+
 /// The filled frame, or `None` when the map says masking would not help (see
 /// [`SkyMask::applies`])
 pub(crate) fn masked_frame(frame: &Frame) -> Result<Option<Frame>> {
@@ -834,7 +841,6 @@ mod tests {
         // right-third pixels of the filled frame: mean within 3 noise of the sky background next
         // to the edge, robust sigma within 30% of the sky's, mapped to Luma16 units
         let (mean, sigma, sky_bg, sky_sigma) = right_third_stats();
-        println!("mean {mean} sky_bg {sky_bg} sigma {sigma} sky_sigma {sky_sigma}");
         assert!((mean - sky_bg).abs() < 3.0 * sky_sigma);
         assert!((sigma / sky_sigma - 1.0).abs() < 0.3);
     }
@@ -860,6 +866,21 @@ mod tests {
     #[test]
     fn nothing_to_mask_gives_none() {
         assert!(masked_frame(&starry_frame()).unwrap().is_none());
+    }
+
+    #[test]
+    fn only_blind_wide_solves_take_the_mask() {
+        let mut o = SolveOptions::new(30.0);
+        assert!(o.sky_mask, "on by default");
+        assert!(wanted(&o, crate::spread::MIN_FOV_DEG));
+        assert!(!wanted(&o, 9.9));
+        // Tracking never takes it
+        o.attitude_hint = Some([1.0, 0.0, 0.0, 0.0]);
+        assert!(!wanted(&o, 30.0));
+        // The switch turns it off
+        let mut o = SolveOptions::new(30.0);
+        o.sky_mask = false;
+        assert!(!wanted(&o, 30.0));
     }
 
     #[test]

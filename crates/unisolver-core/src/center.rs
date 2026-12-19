@@ -208,6 +208,7 @@ pub(crate) fn attempt(
         median_elongation: full.median_elongation,
         observation_unix_ms: None,
         observer: None,
+        sky_masked: false,
     })
 }
 

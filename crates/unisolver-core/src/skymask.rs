@@ -1589,6 +1589,59 @@ pub(crate) mod tests {
         assert_eq!(u16_pixels(&a), u16_pixels(&b));
     }
 
+    /// Sky on a linear ramp around a large foreground hole: a ramp is harmonic (each block the
+    /// mean of its 4 neighbours), so the relaxed hole must be the ramp itself, within the
+    /// relaxation's tolerance, and stay within the range of the sky around it. The hole starts
+    /// from the nearest sky block's value, up to 14 blocks away: the cycles get within 0.012 in
+    /// 4, while sweeps without the coarse grids' correction are still 0.3 off after 10.
+    #[test]
+    fn relaxation_converges_to_the_harmonic_fill() {
+        let (cols, rows) = (48, 36);
+        let ramp = |c: usize, r: usize| 1000.0 + 3.0 * c as f32 + 2.0 * r as f32;
+        let hole = |c: usize, r: usize| (4..44).contains(&c) && (4..32).contains(&r);
+        let at = |i: usize| (i % cols, i / cols);
+        let sky: Vec<bool> = (0..cols * rows).map(|i| !hole(at(i).0, at(i).1)).collect();
+        let bg = (0..cols * rows)
+            .map(|i| {
+                if sky[i] {
+                    ramp(at(i).0, at(i).1)
+                } else {
+                    5000.0
+                }
+            })
+            .collect();
+        let m = SkyMask {
+            cols,
+            rows,
+            bg,
+            sky,
+            noise: 1.0,
+            lo: 0.0,
+            hi: 6000.0,
+        };
+        let (field, cycles) = relaxed_field(&m);
+        assert!(cycles < RELAX_CYCLES, "{cycles} cycles");
+        let tolerance = RELAX_TOLERANCE * m.noise;
+        // the sky around the hole bounds it
+        let ring = (0..cols * rows).filter(|&i| {
+            let (c, r) = at(i);
+            m.sky[i] && (3..45).contains(&c) && (3..33).contains(&r)
+        });
+        let (lo, hi) = ring.fold((f32::MAX, f32::MIN), |(lo, hi), i| {
+            (lo.min(m.bg[i]), hi.max(m.bg[i]))
+        });
+        for (i, &v) in field.iter().enumerate() {
+            let (c, r) = at(i);
+            if m.sky[i] {
+                assert_eq!(v, m.bg[i]);
+                continue;
+            }
+            assert!((lo..=hi).contains(&v), "({c}, {r}): {v} outside {lo}..{hi}");
+            let off = (v - ramp(c, r)).abs();
+            assert!(off < tolerance, "({c}, {r}): {v} is {off} off the ramp");
+        }
+    }
+
     #[test]
     fn relaxation_stops_when_noise_is_zero() {
         let f = noise_free_frame();

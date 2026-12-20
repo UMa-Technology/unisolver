@@ -29,9 +29,10 @@
 //!
 //! [`fallback_schedule`] is the sky-mask fallback's short search: after a frame fails the full
 //! schedule, the foreground is masked and the frame is solved once more with only the first
-//! two stages. A masked re-solve must not double the time a failing frame takes, so the
-//! fallback stops where the frame is most likely to have been solved already. When the FOV is
-//! known, the fallback is one attempt with the hinted probe's budget ([`known_fov_fallback`]).
+//! two stages. A masked re-solve must not add more than half of a failing frame's time, so the
+//! fallback stops where the frame is most likely to have been solved already: no deep probe.
+//! When the FOV is known, the fallback is one attempt with the deep probe's budget
+//! ([`known_fov_fallback`]).
 
 /// Pattern stars for the first rung.
 pub(crate) const FIRST_RUNG_PATTERN_STARS: u32 = 28;
@@ -91,13 +92,10 @@ pub(crate) fn schedule(
 }
 
 /// The sky-mask fallback's short search: the first stage (the likeliest rung with 28 pattern
-/// stars), the two sweep rungs with 24, and, when the first rung is an informed guess, its
-/// hinted probe. Nothing else: no deep probe on the other rungs, no thorough pass.
-pub(crate) fn fallback_schedule(
-    rungs: usize,
-    timeout_ms: Option<u64>,
-    informed: bool,
-) -> Vec<Pass> {
+/// stars) and the two sweep rungs with 24. Nothing else: no deep probe, no thorough pass.
+/// A masked re-solve must not add more than half of a failing frame's time, and the deep
+/// probe alone overran that.
+pub(crate) fn fallback_schedule(rungs: usize, timeout_ms: Option<u64>) -> Vec<Pass> {
     let pass = |rung, pattern_stars, max_patterns| Pass {
         rung,
         pattern_stars,
@@ -110,20 +108,17 @@ pub(crate) fn fallback_schedule(
     let sweep = SWEEP_RUNGS.min(rungs);
     let mut v = vec![pass(0, FIRST_RUNG_PATTERN_STARS, None)];
     v.extend((1..sweep).map(|r| pass(r, SWEEP_PATTERN_STARS, None)));
-    if informed {
-        v.push(pass(0, u32::MAX, Some(HINTED_PROBE_PATTERNS)));
-    }
     v
 }
 
 /// The sky-mask fallback's one attempt when the FOV is known: every centroid, capped at
-/// [`HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`, which still caps it.
+/// [`DEEP_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`, which still caps it.
 pub(crate) fn known_fov_fallback(timeout_ms: Option<u64>) -> Pass {
     Pass {
         rung: 0,
         pattern_stars: u32::MAX,
         timeout_ms,
-        max_patterns: Some(HINTED_PROBE_PATTERNS),
+        max_patterns: Some(DEEP_PROBE_PATTERNS),
     }
 }
 
@@ -246,19 +241,10 @@ mod tests {
     fn fallback_is_the_first_two_stages_only() {
         let t = Some(4000);
         assert_eq!(
-            fallback_schedule(5, t, false),
+            fallback_schedule(5, t),
             [p(0, 28, t, None), p(1, 24, t, None), p(2, 24, t, None)]
         );
-        assert_eq!(
-            fallback_schedule(5, t, true),
-            [
-                p(0, 28, t, None),
-                p(1, 24, t, None),
-                p(2, 24, t, None),
-                p(0, u32::MAX, t, Some(HINTED_PROBE_PATTERNS)),
-            ]
-        );
-        assert_eq!(fallback_schedule(1, t, false), [p(0, 28, t, None)]);
-        assert!(fallback_schedule(0, t, true).is_empty());
+        assert_eq!(fallback_schedule(1, t), [p(0, 28, t, None)]);
+        assert!(fallback_schedule(0, t).is_empty());
     }
 }

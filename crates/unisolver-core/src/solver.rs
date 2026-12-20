@@ -190,8 +190,9 @@ pub struct SolveOptions {
     /// trees, walls) over with sky background and noise, and solve that frame once more with a
     /// short search. Ladders run the staged search's first two stages over their rungs of 10° or
     /// more (patterns from the 28 brightest on the first rung and the 24 brightest on the next
-    /// two, then the probe of an informed first rung); a known FOV takes one attempt with every
-    /// centroid, capped at 480 000 patterns rather than the whole `timeout_ms`. Frames that solve
+    /// two, no deep probe: a masked re-solve must not add more than half of a failing frame's
+    /// time); a known FOV takes one attempt with every
+    /// centroid, capped at 120 000 patterns rather than the whole `timeout_ms`. Frames that solve
     /// never take it, nor frames without both a foreground and open sky; `SolveOutcome::sky_masked`
     /// marks a solve from it. Default on.
     #[serde(default = "default_true")]
@@ -426,7 +427,7 @@ impl Solver {
     /// The sky-mask fallback (`SolveOptions::sky_mask`) of a single solve that failed with
     /// `failed`: when `opts` wants it at its FOV (the camera's, when one is given) and the frame
     /// has a foreground to mask, one attempt on the masked frame with every centroid, capped at
-    /// [`crate::search::HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`
+    /// [`crate::search::DEEP_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`
     /// ([`crate::search::known_fov_fallback`]). That solve when it solves; otherwise `failed`,
     /// its total time brought up to date.
     fn solve_masked(
@@ -971,13 +972,7 @@ impl Solver {
         }
         let solved = match self.pool.install(|| crate::skymask::masked_frame(frame))? {
             Some(masked) => {
-                let (w, h) = (frame.width, frame.height);
-                // Informed by the first wide rung itself: a hint under 10° went with the rest
-                let passes = crate::search::fallback_schedule(
-                    wide.len(),
-                    base.timeout_ms,
-                    first_rung_informed(&wide, w, h),
-                );
+                let passes = crate::search::fallback_schedule(wide.len(), base.timeout_ms);
                 let mut cache = ExtractCache::default();
                 crate::search::run(&passes, |pass, first| {
                     let p = wide[pass.rung];
@@ -1353,7 +1348,7 @@ mod tests {
         );
     }
 
-    /// A known FOV's sky-mask fallback is one attempt with every centroid, capped at the hinted
+    /// A known FOV's sky-mask fallback is one attempt with every centroid, capped at the deep
     /// probe's pattern budget rather than the whole timeout, which still caps it
     #[test]
     fn the_known_fov_fallback_carries_its_pattern_cap() {
@@ -1365,7 +1360,7 @@ mod tests {
             let cfg = pass_config(&o, 800, 600, &pass).unwrap();
             assert_eq!(
                 cfg.max_patterns_checked,
-                Some(crate::search::HINTED_PROBE_PATTERNS)
+                Some(crate::search::DEEP_PROBE_PATTERNS)
             );
             assert_eq!(cfg.pattern_checking_stars, u32::MAX);
             assert_eq!(cfg.solve_timeout_ms, t);

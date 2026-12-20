@@ -33,9 +33,12 @@ fn masked_frames_keep_their_centre() {
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| matches!(x.to_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+            p.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+                matches!(
+                    x.to_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "fit" | "fits" | "xisf"
+                )
+            })
         })
         .collect();
     files.sort();

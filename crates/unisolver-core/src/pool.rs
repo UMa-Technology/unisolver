@@ -605,12 +605,7 @@ impl SolverPool {
                 }
             }
         } else {
-            let presets: Vec<FovPreset> = wide.iter().filter_map(|(_, p)| *p).collect();
-            let passes = search::fallback_schedule(
-                wide.len(),
-                base.timeout_ms,
-                crate::solver::first_rung_informed(&presets, w, h),
-            );
+            let passes = search::fallback_schedule(wide.len(), base.timeout_ms);
             search::run(&passes, |pass, first| {
                 let (ti, p) = wide[pass.rung];
                 let p = p.expect("a ladder step carries its preset");

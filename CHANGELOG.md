@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-20 — v0.7.5
+
 1. **Wide frames with a lit foreground solve from the sky that is left.** Trees, buildings or
    walls lit by streetlights can outshine the stars and fill most of a frame with texture, so
    too few of the detections come from the sky. When every other step has failed on a blind

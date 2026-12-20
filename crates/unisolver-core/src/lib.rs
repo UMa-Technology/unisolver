@@ -72,6 +72,7 @@ pub mod test_support {
         pub extract_ms: f32,
         pub build_ms: f32,
         pub fill_ms: f32,
+        /// Share of the blocks with a finite background that are sky, as the gate takes it
         pub sky_fraction: f32,
         pub applies: bool,
     }

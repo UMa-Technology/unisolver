@@ -10,8 +10,9 @@
 //! neighbourhood by more than a fraction of the pixel noise (or of the quantisation step, when
 //! the noise is below it) is rough, and a block with a fifth of its 5×5 neighbourhood rough is
 //! foreground. A block whose background is not finite (NaN over a float frame's border) is
-//! neither sky nor foreground: it is never rough, the neighbourhoods around it count only their
-//! finite blocks, and the fill paints it over with the sky.
+//! neither sky nor foreground: it is never rough, the blocks beside it take their neighbourhood
+//! median as at the frame's edge, the map's shares leave it out, and the fill paints it over
+//! with the sky.
 //!
 //! The frame is read in bands of one block row, binned as it is read; no buffer spans the frame.
 //!
@@ -72,23 +73,27 @@ pub(crate) struct SkyMask {
 }
 
 impl SkyMask {
-    /// Share of the blocks that are sky
+    /// Share of the blocks with a finite background that are sky (a float frame's empty
+    /// border, NaN, is left out); 1 for a map without blocks, 0 when none is finite
     pub(crate) fn sky_fraction(&self) -> f32 {
         if self.sky.is_empty() {
             return 1.0;
         }
-        self.sky.iter().filter(|&&s| s).count() as f32 / self.sky.len() as f32
+        let finite = self.bg.iter().filter(|b| b.is_finite()).count();
+        if finite == 0 {
+            return 0.0;
+        }
+        self.sky.iter().filter(|&&s| s).count() as f32 / finite as f32
     }
 
     /// Whether masking is worth a solve: a foreground to remove and a sky to solve on. The
-    /// shares are of the blocks with a finite background: a float frame's empty border (NaN) is
-    /// neither, and a frame with nothing finite has nothing to solve on.
+    /// shares are of the blocks with a finite background (see [`Self::sky_fraction`]), so an
+    /// empty border is neither, and a frame with nothing finite has nothing to solve on.
     pub(crate) fn applies(&self) -> bool {
-        let finite = self.bg.iter().filter(|b| b.is_finite()).count();
-        if finite == 0 {
+        if !self.bg.iter().any(|b| b.is_finite()) {
             return false;
         }
-        let sky = self.sky.iter().filter(|&&s| s).count() as f32 / finite as f32;
+        let sky = self.sky_fraction();
         1.0 - sky >= MIN_FOREGROUND && sky >= MIN_SKY
     }
 }
@@ -264,19 +269,54 @@ fn window(i: usize, n: usize) -> [usize; SPAN] {
 }
 
 /// Per block of the `cols` × `rows` grid of backgrounds `bg`, row-major: whether its background
-/// strays from the median of its 5×5 neighbourhood by more than `threshold`. The median is that
-/// of the finite backgrounds there (a NaN border would otherwise take the middle of the window);
-/// a non-finite background is never rough.
+/// strays from the median of its 5×5 neighbourhood by more than `threshold`. A non-finite
+/// background (a float frame's empty border) is never rough, and the windows around it treat it
+/// as the frame's edge: the window rows are clamped to the finite run of the block's column and
+/// the window columns to the finite run of its row, as [`window`] clamps them to the grid. A
+/// non-finite block left in the window (a border that is not straight) is left out of the median.
 fn rough_blocks(bg: &[f32], cols: usize, rows: usize, threshold: f32) -> Vec<bool> {
     let keys: Vec<i32> = bg.iter().map(|&b| key(b)).collect();
     // Sorted keys put the non-finite values at the ends (-NaN and -inf below, inf and NaN above)
     let (lowest, highest) = (key(f32::MIN), key(f32::MAX));
+    // Per block, the first and last index of the finite run it is in, along its row and down
+    // its column; none when every block is finite (the run is then the whole grid)
+    let runs = |n: usize, at: &dyn Fn(usize) -> f32| -> Vec<(u32, u32)> {
+        let mut out = vec![(0u32, 0u32); n];
+        let mut start = 0;
+        for i in 0..=n {
+            if i == n || !at(i).is_finite() {
+                out[start..i].fill((start as u32, i.saturating_sub(1) as u32));
+                start = i + 1;
+            }
+        }
+        out
+    };
+    let (mut across, mut down) = (Vec::new(), Vec::new());
+    if bg.iter().any(|b| !b.is_finite()) {
+        across = (0..rows)
+            .flat_map(|r| runs(cols, &|c| bg[r * cols + c]))
+            .collect();
+        down = vec![(0u32, 0u32); cols * rows];
+        for c in 0..cols {
+            for (r, run) in runs(rows, &|r| bg[r * cols + c]).into_iter().enumerate() {
+                down[r * cols + c] = run;
+            }
+        }
+    }
+    let whole = |n: usize| (0u32, n as u32 - 1);
     let mut rough = vec![false; cols * rows];
     rough.par_chunks_mut(cols).enumerate().for_each(|(r, out)| {
-        let near_rows = window(r, rows);
         let mut near = [0i32; SPAN * SPAN];
         for (c, o) in out.iter_mut().enumerate() {
-            let near_cols = window(c, cols);
+            let b = bg[r * cols + c];
+            if !b.is_finite() {
+                continue;
+            }
+            let i = r * cols + c;
+            let (c0, c1) = across.get(i).copied().unwrap_or(whole(cols));
+            let (r0, r1) = down.get(i).copied().unwrap_or(whole(rows));
+            let near_rows = window(r, rows).map(|rr| rr.clamp(r0 as usize, r1 as usize));
+            let near_cols = window(c, cols).map(|cc| cc.clamp(c0 as usize, c1 as usize));
             for (n, k) in near.iter_mut().zip(0..SPAN * SPAN) {
                 *n = keys[near_rows[k / SPAN] * cols + near_cols[k % SPAN]];
             }
@@ -289,11 +329,9 @@ fn rough_blocks(bg: &[f32], cols: usize, rows: usize, threshold: f32) -> Vec<boo
                 &near
                     [near.partition_point(|&k| k < lowest)..near.partition_point(|&k| k <= highest)]
             };
-            let b = bg[r * cols + c];
-            *o = b.is_finite()
-                && finite
-                    .get(finite.len() / 2)
-                    .is_some_and(|&med| (b - unkey(med)).abs() > threshold);
+            *o = finite
+                .get(finite.len() / 2)
+                .is_some_and(|&med| (b - unkey(med)).abs() > threshold);
         }
     });
     rough
@@ -1248,27 +1286,35 @@ pub(crate) mod tests {
 
     /// A float frame's empty border is neither sky nor foreground: clean sky with NaN along an
     /// edge (64 px: 6% of the blocks along a side, 8% along the top or bottom) has nothing to
-    /// mask, and a real foreground beside the border still has. The sky's gradient runs along
-    /// the border: across it, the blocks next to the border are compared with neighbours on one
-    /// side only, whose median lies a block's gradient away: on this sky (8 units a block, 3
-    /// times the threshold) a strip of 3 or 4 block columns (5–7% of the finite blocks) reads as
-    /// foreground.
+    /// mask, whether its gradient runs along the border or across it, and a real foreground
+    /// beside the border still has. Across it, the blocks next to the border take their
+    /// neighbourhood as at the frame's edge; compared with their finite neighbours alone, whose
+    /// median lies a block's gradient away (8 units, 3 times the threshold here), a strip of 3
+    /// or 4 block columns would read as foreground.
     #[test]
     fn non_finite_blocks_are_not_foreground() {
         for edge in 0..4 {
-            let mut rng = Rng(5);
-            let along = f32_frame(1024, 768, |x, y| {
-                sky_level(if edge < 2 { x } else { y }) + 4.0 * rng.gauss()
-            });
-            let m = build(&with_nan_border(along, edge)).unwrap();
-            let blank = m.bg.iter().filter(|b| !b.is_finite()).count();
-            assert!(blank * 20 > m.bg.len(), "edge {edge}: {blank} blank blocks");
-            assert!(!m.applies(), "edge {edge}: sky {}", m.sky_fraction());
+            for across in [false, true] {
+                let mut rng = Rng(5);
+                let sky = f32_frame(1024, 768, |x, y| {
+                    sky_level(if (edge < 2) != across { x } else { y }) + 4.0 * rng.gauss()
+                });
+                let m = build(&with_nan_border(sky, edge)).unwrap();
+                let blank = m.bg.iter().filter(|b| !b.is_finite()).count();
+                assert!(blank * 20 > m.bg.len(), "edge {edge}: {blank} blank blocks");
+                // the share printed (`--sky-mask-stats`) is the one `applies` takes
+                assert!(
+                    !m.applies() && m.sky_fraction() > 0.95,
+                    "edge {edge}, gradient across: {across}: sky {}",
+                    m.sky_fraction()
+                );
+            }
             assert!(build(&with_nan_border(textured_frame(), edge))
                 .unwrap()
                 .applies());
         }
-        // Nothing finite: nothing to solve on
+        // Nothing finite: nothing to solve on. (This holds without `applies`' own check of
+        // that too, as 0/0 is NaN and no comparison with it holds; the check says it plainly.)
         assert!(!build(&f32_frame(1024, 768, |_, _| f32::NAN))
             .unwrap()
             .applies());
@@ -1292,6 +1338,27 @@ pub(crate) mod tests {
         bg[2 * cols + 2] = 200.0;
         let rough = rough_blocks(&bg, cols, rows, 1.0);
         assert!(rough[2 * cols + 2]);
+        assert_eq!(rough.iter().filter(|&&r| r).count(), 1);
+    }
+
+    /// Non-finite blocks the clamping cannot move out of a window (a border that is not
+    /// straight) are left out of the median: a bright block at the centre of a plus of finite
+    /// blocks in a NaN field, with 16 NaN of 25 around it, is still compared with its arms
+    #[test]
+    fn a_block_on_a_plus_of_finite_blocks_is_compared_with_its_arms() {
+        let (cols, rows) = (7, 7);
+        let mut bg: Vec<f32> = (0..cols * rows)
+            .map(|i| {
+                if i / cols == 3 || i % cols == 3 {
+                    100.0
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect();
+        bg[3 * cols + 3] = 200.0;
+        let rough = rough_blocks(&bg, cols, rows, 1.0);
+        assert!(rough[3 * cols + 3]);
         assert_eq!(rough.iter().filter(|&&r| r).count(), 1);
     }
 

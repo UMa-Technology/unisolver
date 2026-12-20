@@ -216,6 +216,58 @@ fn no_stars_left_means_no_solve() {
     assert!(!matches!(out.status, SolveStatus::Ok), "{:?}", out.status);
 }
 
+/// The positions of an outcome's centroids
+fn centroids(o: &SolveOutcome) -> Vec<(f64, f64)> {
+    o.centroids.iter().map(|c| (c.x, c.y)).collect()
+}
+
+/// When the masked frame does not solve either, the failure is the frame's own, as with the
+/// mask off: the single solve returns its outcome (the centroids of the frame, not of the masked
+/// frame), and the ladder adds the masked attempts after its own, which stay as they were
+#[test]
+fn a_failed_masked_solve_keeps_the_original_failure() {
+    let mut off = SolveOptions::new(30.0);
+    off.sky_mask = false;
+    let on = SolveOptions::new(30.0);
+    let (plain, r) = (
+        solver().solve(&starless_frame(), &off).unwrap(),
+        solver().solve(&starless_frame(), &on).unwrap(),
+    );
+    assert!(!matches!(r.status, SolveStatus::Ok), "{:?}", r.status);
+    assert_eq!(r.status, plain.status);
+    assert!(!r.sky_masked);
+    assert_eq!(centroids(&r), centroids(&plain));
+
+    let presets = [
+        FovPreset {
+            fov_deg: 30.0,
+            max_error_deg: 5.0,
+        },
+        FovPreset {
+            fov_deg: 22.0,
+            max_error_deg: 4.0,
+        },
+    ];
+    let route = |a: &[FovAttempt]| -> Vec<(f32, SolveStatus)> {
+        a.iter().map(|a| (a.fov_deg, a.status)).collect()
+    };
+    let ladder = |o: &SolveOptions| {
+        solver()
+            .solve_with_fov_presets(&starless_frame(), o, &presets)
+            .unwrap()
+    };
+    let ((plain, plain_attempts), (r, attempts)) = (ladder(&off), ladder(&on));
+    assert!(!matches!(r.status, SolveStatus::Ok), "{attempts:?}");
+    assert_eq!(r.status, plain.status);
+    assert!(!r.sky_masked);
+    assert_eq!(centroids(&r), centroids(&plain));
+    assert!(attempts.len() > plain_attempts.len(), "{attempts:?}");
+    assert_eq!(
+        route(&attempts[..plain_attempts.len()]),
+        route(&plain_attempts)
+    );
+}
+
 #[test]
 fn known_fov_fallback_is_capped() {
     // A smoke check of the time the fallback adds: a starless wall frame fails within 2x the time
@@ -264,13 +316,29 @@ fn the_pool_counts_the_masked_frames_extraction() {
     );
 }
 
+/// The pool's failure is its own too: the attempts with the mask off, then the masked ones
 #[test]
 fn the_pool_keeps_its_own_failure_when_the_mask_fails() {
+    let mut off = SolveOptions::new(30.0);
+    off.sky_mask = false;
+    let plain = pool().solve_auto(&starless_frame(), &off, &[]).unwrap();
     let r = pool()
         .solve_auto(&starless_frame(), &SolveOptions::new(30.0), &[])
         .unwrap();
     assert!(
         !matches!(r.outcome.status, SolveStatus::Ok) && !r.outcome.sky_masked && r.db.is_none()
+    );
+    assert_eq!(r.outcome.status, plain.outcome.status);
+    assert_eq!(centroids(&r.outcome), centroids(&plain.outcome));
+    let route = |a: &[PoolAttempt]| -> Vec<(String, f32, SolveStatus)> {
+        a.iter()
+            .map(|a| (a.db.clone(), a.fov_deg, a.status))
+            .collect()
+    };
+    assert!(r.attempts.len() > plain.attempts.len(), "{:?}", r.attempts);
+    assert_eq!(
+        route(&r.attempts[..plain.attempts.len()]),
+        route(&plain.attempts)
     );
 }
 

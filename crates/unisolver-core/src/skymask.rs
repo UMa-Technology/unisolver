@@ -965,8 +965,21 @@ pub(crate) fn masked_frame(frame: &Frame) -> Result<Option<Frame>> {
     fill(frame, &mask).map(Some)
 }
 
+/// What the solvers' sky-mask fallbacks last did on this thread, for the unit tests to check
 #[cfg(test)]
-mod tests {
+pub(crate) mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The pass of the last masked solve with a known FOV
+        pub(crate) static PASS: Cell<Option<crate::search::Pass>> = const { Cell::new(None) };
+        /// When the last sky map was done, in ms since its solve began
+        pub(crate) static MAPPED_MS: Cell<Option<f32>> = const { Cell::new(None) };
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
 
     /// Fixed-seed generator (xorshift64*) with Gaussian draws
@@ -1062,9 +1075,15 @@ mod tests {
         1000.0 + 0.5 * x as f32
     }
 
+    /// 1024×768 LumaF32: the smooth sky with noise σ = 4 and nothing else
+    pub(crate) fn clean_sky_frame() -> Frame {
+        let mut rng = Rng(5);
+        f32_frame(1024, 768, |x, _| sky_level(x) + 4.0 * rng.gauss())
+    }
+
     /// 1024×768 LumaF32: smooth sky with noise σ = 4; columns >= 512 get +600 plus a texture of
     /// 40-px-period sinusoids (amplitude 150 along each axis) and blobs of 3–8 px every 12 px
-    fn textured_frame() -> Frame {
+    pub(crate) fn textured_frame() -> Frame {
         let mut rng = Rng(1);
         f32_frame(1024, 768, |x, y| {
             let v = sky_level(x) + 4.0 * rng.gauss();

@@ -448,8 +448,13 @@ impl Solver {
         if !crate::skymask::wanted(opts, fov) {
             return Ok(failed);
         }
-        if let Some(masked) = self.pool.install(|| crate::skymask::masked_frame(frame))? {
+        let masked = self.pool.install(|| crate::skymask::masked_frame(frame))?;
+        #[cfg(test)]
+        crate::skymask::probe::MAPPED_MS.set(Some(t_total.elapsed().as_secs_f32() * 1000.0));
+        if let Some(masked) = masked {
             let pass = crate::search::known_fov_fallback(opts.timeout_ms);
+            #[cfg(test)]
+            crate::skymask::probe::PASS.set(Some(pass));
             let cfg = pass_config(opts, frame.width, frame.height, &pass)?;
             let (mut out, _) = self.extract_and_solve(
                 &masked,
@@ -1370,6 +1375,33 @@ mod tests {
             assert_eq!(cfg.pattern_checking_stars, u32::MAX);
             assert_eq!(cfg.solve_timeout_ms, t);
         }
+    }
+
+    /// A single solve's sky-mask fallback takes the known-FOV pass
+    /// ([`crate::search::known_fov_fallback`]), and its failure's total time covers the sky map
+    #[test]
+    fn a_single_solve_masks_with_the_known_fov_pass() {
+        use crate::skymask::probe;
+        let s =
+            Solver::from_file(&unisolver_synth::test_db_file("unisolver_core_test.db")).unwrap();
+        let mut o = SolveOptions::new(30.0);
+        o.timeout_ms = Some(1500);
+        probe::PASS.set(None);
+        probe::MAPPED_MS.set(None);
+        let out = s
+            .solve(&crate::skymask::tests::textured_frame(), &o)
+            .unwrap();
+        assert!(!matches!(out.status, SolveStatus::Ok), "{:?}", out.status);
+        assert_eq!(
+            probe::PASS.get(),
+            Some(crate::search::known_fov_fallback(o.timeout_ms))
+        );
+        let mapped = probe::MAPPED_MS.get().expect("the sky map was built");
+        assert!(
+            out.timing.total_ms >= mapped,
+            "{} < {mapped}",
+            out.timing.total_ms
+        );
     }
 
     /// The narrow-field options are off unless asked for, and pointing hints are checked

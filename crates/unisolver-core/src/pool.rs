@@ -539,6 +539,11 @@ impl SolverPool {
         // search.
         if tally.db.is_none() {
             self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
+            // A failure's total time covers the fallback, the sky map too when it finds
+            // nothing to mask
+            if let (None, Some(o)) = (&tally.db, tally.last.as_mut()) {
+                o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+            }
         }
 
         let mut outcome = tally.last.ok_or_else(|| {
@@ -585,13 +590,18 @@ impl SolverPool {
         if wide.is_empty() || !crate::skymask::wanted(base, fov) {
             return Ok(());
         }
-        let Some(masked) = self.rayon.install(|| crate::skymask::masked_frame(frame))? else {
+        let masked = self.rayon.install(|| crate::skymask::masked_frame(frame))?;
+        #[cfg(test)]
+        crate::skymask::probe::MAPPED_MS.set(Some(t_total.elapsed().as_secs_f32() * 1000.0));
+        let Some(masked) = masked else {
             return Ok(());
         };
         // A new cache: the old one holds the original frame's detections
         let mut cache = ExtractCache::default();
         if known.is_some() {
             let pass = search::known_fov_fallback(base.timeout_ms);
+            #[cfg(test)]
+            crate::skymask::probe::PASS.set(Some(pass));
             for (ti, _) in &wide {
                 let tier = &self.tiers[*ti];
                 let mut o = base.clone();
@@ -619,11 +629,6 @@ impl SolverPool {
                 out.sky_masked = matches!(out.status, SolveStatus::Ok);
                 Ok(tally.record_fallback(&tier.info, p.fov_deg, out))
             })?;
-        }
-        if tally.db.is_none() {
-            if let Some(o) = tally.last.as_mut() {
-                o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
-            }
         }
         Ok(())
     }
@@ -961,6 +966,48 @@ mod tests {
         let steps = plan(&spans, &hints);
         assert_eq!(steps[0].0, 1, "the 5–10° tier is better centred on 10°");
         assert_eq!(steps[1].0, 0, "the wide tier still gets a try");
+    }
+
+    /// A pool holding only the test database
+    fn test_pool() -> SolverPool {
+        let mut pool = SolverPool::new().unwrap();
+        pool.register(&unisolver_synth::test_db_file("unisolver_core_test.db"))
+            .unwrap();
+        pool
+    }
+
+    /// A failure's total time covers the sky map, also when the map finds nothing to mask
+    #[test]
+    fn a_failure_reports_the_sky_map_in_its_total_time() {
+        let mut o = crate::SolveOptions::new(30.0);
+        o.timeout_ms = Some(1500);
+        crate::skymask::probe::MAPPED_MS.set(None);
+        let r = test_pool()
+            .solve_auto(&crate::skymask::tests::clean_sky_frame(), &o, &[])
+            .unwrap();
+        assert!(r.db.is_none(), "{:?}", r.attempts);
+        let mapped = crate::skymask::probe::MAPPED_MS
+            .get()
+            .expect("the sky map was built");
+        let total = r.outcome.timing.total_ms;
+        assert!(total >= mapped, "{total} < {mapped}");
+    }
+
+    /// With a known FOV the pool's masked solve takes [`search::known_fov_fallback`]'s pass
+    #[test]
+    fn the_pool_masks_with_the_known_fov_pass() {
+        let mut o = crate::SolveOptions::new(30.0);
+        o.timeout_ms = Some(1500);
+        o.camera = Some(crate::CameraParams::from_horizontal_fov(30.0, 1024, 768).unwrap());
+        crate::skymask::probe::PASS.set(None);
+        let r = test_pool()
+            .solve_auto(&crate::skymask::tests::textured_frame(), &o, &[])
+            .unwrap();
+        assert!(r.db.is_none(), "{:?}", r.attempts);
+        assert_eq!(
+            crate::skymask::probe::PASS.get(),
+            Some(search::known_fov_fallback(o.timeout_ms))
+        );
     }
 
     /// With a single tier the plan equals the single-database ladder (clamped, plus a range sweep).

@@ -1,6 +1,7 @@
 //! Private-image check of the sky mask: a frame that solves on its own and also solves
 //! once masked must land on the same centre. Reads UNISOLVER_LOCAL_IMAGES (a directory of
 //! images) and UNISOLVER_W_DB (a wide-field database); prints skipped when either is absent.
+//! With both set it fails when an image cannot be read or no image solves both ways.
 #![cfg(feature = "imageio")]
 use unisolver_core::imageio::load_image;
 use unisolver_core::*;
@@ -42,10 +43,14 @@ fn masked_frames_keep_their_centre() {
         })
         .collect();
     files.sort();
-    let (mut compared, mut worst) = (0, 0.0f64);
+    let (mut compared, mut worst, mut unreadable) = (0, 0.0f64, Vec::new());
     for path in &files {
-        let Ok((frame, meta)) = load_image(path.to_str().unwrap()) else {
-            continue;
+        let (frame, meta) = match load_image(path.to_str().unwrap()) {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                unreadable.push(format!("{}: {e}", path.display()));
+                continue;
+            }
         };
         let presets = presets_with_hints(&meta, frame.width, frame.height);
         // the fallback stays off: both sides are plain solves
@@ -70,5 +75,15 @@ fn masked_frames_keep_their_centre() {
     eprintln!(
         "{} images, {compared} compared, worst {worst:.3}°",
         files.len()
+    );
+    assert!(
+        unreadable.is_empty(),
+        "unreadable:\n{}",
+        unreadable.join("\n")
+    );
+    assert!(
+        compared > 0,
+        "no image of {} solved both plain and masked",
+        dir.display()
     );
 }

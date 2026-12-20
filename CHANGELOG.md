@@ -5,20 +5,24 @@
 1. **Wide frames with a lit foreground solve from the sky that is left.** Trees, buildings or
    walls lit by streetlights can outshine the stars and fill most of a frame with texture, so
    too few of the detections come from the sky. When every other step has failed on a blind
-   solve of a field 10° or wider (the full-frame ladder, the alternate extraction profile and
-   the centre fallback), the frame is cut into 16 px blocks. Blocks whose background is rough
-   against the image's own noise (at least one grey level on 8-bit images) are treated as lit
-   foreground and filled with the surrounding sky background plus matching noise, and the
-   frame is solved again with a short search: the first rung and the next two, or, for a known
-   FOV, one attempt capped at 480 000 patterns. On the 60 phone frames of the regression set,
-   56 → 57 solve (the new one has a lit foreground over about three quarters of the frame); on
-   22 new phone photos, 14 → 14; on the occluded frames of a 39° wide camera, 26 → 29 of 38.
-   16 frames with no stars (walls, empty frames) solve neither before nor after. Every frame
-   that solved before still solves at the same position (within 0.01°) and in the same time
-   (median +0.1%). Failing frames that do not take the fallback pay a median of 3 ms more; those
-   that take it and still fail pay a median of 49% (at most 65%) of their failure time more on
-   the ladder path and 40% (at most 41%) more on the pool's known-FOV path. The mask itself
-   costs 1–15 ms: 1.4 ms on a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
+   solve of a field 10° or wider (the full-frame ladder, the alternate extraction profile, the
+   centre fallback and, in a pool, the narrow-field engine), the frame is cut into 16 px blocks.
+   Blocks whose background is rough against the image's own noise (about one grey level on
+   8-bit images) are treated as lit foreground and filled with the surrounding sky background
+   plus matching noise, and the frame is solved again with a short search: the first rung and
+   the next two, or, for a known FOV, one attempt capped at 480 000 patterns. On the 60 phone
+   frames of the regression set, 56 → 57 solve (the new one has a lit foreground over about
+   three quarters of the frame); on 22 new phone photos, 14 → 14; on the occluded frames of a
+   39° wide camera, 26 → 29 of 38. 16 frames with no stars (walls, empty frames) solve neither
+   before nor after. Every frame that solved before still solves at the same position (within
+   0.01°) and in the same time (median +0.1%). Failing frames that do not take the fallback pay
+   a median of 3 ms more; those that take it and still fail pay a median of 49% (at most 65%)
+   of their failure time more on the ladder path, and 40% (at most 41%) more in a pool given a
+   FOV hint, which still runs a ladder. With the FOV known (a single database given the FOV),
+   the wide camera's frames go 27 → 29 of 38, the regression set's new solve also solves given
+   its 43°, and the failures of 200 ms or more that take the fallback pay a median of 46% (at
+   most 75%) more (the two shorter ones 15 and 99 ms). The mask itself costs 1–15 ms: 1.4 ms on
+   a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
    `SolveOptions::sky_mask` (default on) turns it off and `SolveOutcome::sky_masked` marks a
    solve that came from it; solvecli has `--no-sky-mask` and adds ` sky-masked` to such
    solves. The C library and the Flutter plugin keep the default and expose no new field.

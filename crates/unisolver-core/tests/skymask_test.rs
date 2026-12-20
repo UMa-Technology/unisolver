@@ -299,6 +299,7 @@ fn the_pool_masks_wide_frames() {
     assert_near(r.outcome.solution.unwrap(), RA, DEC, 0.05);
 }
 
+/// `PoolOutcome::extract_count` counts the masked frame's extraction too
 #[test]
 fn the_pool_counts_the_masked_frames_extraction() {
     let mut off = SolveOptions::new(30.0);
@@ -308,11 +309,12 @@ fn the_pool_counts_the_masked_frames_extraction() {
         .solve_auto(&frame(), &SolveOptions::new(30.0), &[])
         .unwrap();
     assert!(r.outcome.sky_masked);
-    assert!(
-        r.extract_count > plain.extract_count,
-        "{} vs {}",
-        r.extract_count,
-        plain.extract_count
+    // one extraction of the frame serves every rung, and one of the masked frame the fallback
+    assert_eq!(
+        (plain.extract_count, r.extract_count),
+        (1, 2),
+        "{:?}",
+        r.attempts
     );
 }
 

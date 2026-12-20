@@ -607,13 +607,13 @@ impl SolverPool {
         let mut cache = ExtractCache::default();
         if known.is_some() {
             let pass = search::known_fov_fallback(base.timeout_ms);
-            #[cfg(test)]
-            crate::skymask::probe::PASS.set(Some(pass));
             for (ti, _) in &wide {
                 let tier = &self.tiers[*ti];
                 let mut o = base.clone();
                 o.timeout_ms = pass.timeout_ms;
                 let cfg = pass_config(&o, w, h, &pass)?;
+                #[cfg(test)]
+                crate::skymask::probe::BUDGET.set(Some(crate::skymask::probe::budget(&cfg)));
                 let ext = cache.get(&masked, &o.extraction.resolve(), &self.rayon)?;
                 let refine = crate::solver::Refine::from_opts(&o);
                 let (mut out, _) = tier
@@ -989,10 +989,11 @@ mod tests {
     fn a_failure_reports_the_sky_map_in_its_total_time() {
         let mut o = crate::SolveOptions::new(30.0);
         o.timeout_ms = Some(1500);
+        let frame = crate::skymask::tests::clean_sky_frame();
+        // the map finds nothing to mask: the fallback returns right after it
+        assert!(crate::skymask::masked_frame(&frame).unwrap().is_none());
         crate::skymask::probe::MAPPED_MS.set(None);
-        let r = test_pool()
-            .solve_auto(&crate::skymask::tests::clean_sky_frame(), &o, &[])
-            .unwrap();
+        let r = test_pool().solve_auto(&frame, &o, &[]).unwrap();
         assert!(r.db.is_none(), "{:?}", r.attempts);
         let mapped = crate::skymask::probe::MAPPED_MS
             .get()
@@ -1001,20 +1002,22 @@ mod tests {
         assert!(total >= mapped, "{total} < {mapped}");
     }
 
-    /// With a known FOV the pool's masked solve takes [`search::known_fov_fallback`]'s pass
+    /// With a known FOV the pool's masked solve is configured with
+    /// [`search::known_fov_fallback`]'s pass
     #[test]
     fn the_pool_masks_with_the_known_fov_pass() {
         let mut o = crate::SolveOptions::new(30.0);
         o.timeout_ms = Some(1500);
         o.camera = Some(crate::CameraParams::from_horizontal_fov(30.0, 1024, 768).unwrap());
-        crate::skymask::probe::PASS.set(None);
+        crate::skymask::probe::BUDGET.set(None);
         let r = test_pool()
             .solve_auto(&crate::skymask::tests::textured_frame(), &o, &[])
             .unwrap();
         assert!(r.db.is_none(), "{:?}", r.attempts);
+        let want = pass_config(&o, 1024, 768, &search::known_fov_fallback(o.timeout_ms));
         assert_eq!(
-            crate::skymask::probe::PASS.get(),
-            Some(search::known_fov_fallback(o.timeout_ms))
+            crate::skymask::probe::BUDGET.get(),
+            Some(crate::skymask::probe::budget(&want.unwrap()))
         );
     }
 

@@ -791,9 +791,22 @@ pub(crate) fn masked_frame(frame: &Frame) -> Result<Option<Frame>> {
 pub(crate) mod probe {
     use std::cell::Cell;
 
+    /// What a solve's configuration bounds the search with: pattern stars, patterns checked
+    /// at most, timeout
+    pub(crate) type Budget = (u32, Option<u64>, Option<u64>);
+
+    /// The [`Budget`] of `cfg`
+    pub(crate) fn budget(cfg: &tetra3::SolveConfig) -> Budget {
+        (
+            cfg.pattern_checking_stars,
+            cfg.max_patterns_checked,
+            cfg.solve_timeout_ms,
+        )
+    }
+
     thread_local! {
-        /// The pass of the last masked solve with a known FOV
-        pub(crate) static PASS: Cell<Option<crate::search::Pass>> = const { Cell::new(None) };
+        /// The search budget of the last masked solve with a known FOV, as configured for it
+        pub(crate) static BUDGET: Cell<Option<Budget>> = const { Cell::new(None) };
         /// When the last sky map was done, in ms since its solve began
         pub(crate) static MAPPED_MS: Cell<Option<f32>> = const { Cell::new(None) };
     }

@@ -24,6 +24,11 @@
    200 ms or more that take the fallback pay a median of 46% (at most 75%) more (the two
    shorter ones 15 and 99 ms more). The mask itself costs 1–15 ms: 1.4 ms on
    a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
+   On a 4-core aarch64 board the wide camera's frames give the same solves; failing frames that
+   take the fallback pay a median of 46% (at most 55%) more on the ladder path and 77% (at most
+   114%) more with the FOV known, where the slower search first hits the timeout (about 4 s) and
+   the masked attempt then needs about 3 s more. On a phone (8 cores) the ladder path pays a
+   median of 39% (at most 73%) more, and frames that solved before take the same time.
    `SolveOptions::sky_mask` (default on) turns it off and `SolveOutcome::sky_masked` marks a
    solve that came from it (a pool's `extract_count` counts the masked frame's extraction);
    solvecli has `--no-sky-mask` and adds ` sky-masked` to such solves. The C library and the

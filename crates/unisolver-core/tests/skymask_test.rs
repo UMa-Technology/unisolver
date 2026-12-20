@@ -248,6 +248,23 @@ fn the_pool_masks_wide_frames() {
 }
 
 #[test]
+fn the_pool_counts_the_masked_frames_extraction() {
+    let mut off = SolveOptions::new(30.0);
+    off.sky_mask = false;
+    let plain = pool().solve_auto(&frame(), &off, &[]).unwrap();
+    let r = pool()
+        .solve_auto(&frame(), &SolveOptions::new(30.0), &[])
+        .unwrap();
+    assert!(r.outcome.sky_masked);
+    assert!(
+        r.extract_count > plain.extract_count,
+        "{} vs {}",
+        r.extract_count,
+        plain.extract_count
+    );
+}
+
+#[test]
 fn the_pool_keeps_its_own_failure_when_the_mask_fails() {
     let r = pool()
         .solve_auto(&starless_frame(), &SolveOptions::new(30.0), &[])

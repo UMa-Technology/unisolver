@@ -74,7 +74,8 @@ pub struct PoolOutcome {
     /// Name of the database that solved it; None on failure
     pub db: Option<String>,
     /// Extractions actually performed (a dozen-rung ladder still extracts once or
-    /// twice; the second only when retrying with the other profile)
+    /// twice; the second only when retrying with the other profile), those of the sky-mask
+    /// fallback's masked frame included
     pub extract_count: usize,
 }
 
@@ -451,6 +452,7 @@ impl SolverPool {
 
         let mut cache = ExtractCache::default();
         let mut tally = Tally::default();
+        let mut masked_extractions = 0;
         #[cfg(feature = "narrow")]
         let narrow = self.narrow.as_ref().and_then(|n| {
             crate::narrow::route::route(base, &ladder, w, h, &spans, n.engine.info())
@@ -538,7 +540,7 @@ impl SolverPool {
         // mask), so the frame's lit foreground is painted over and the wide tiers get one short
         // search.
         if tally.db.is_none() {
-            self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
+            masked_extractions = self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
             // A failure's total time covers the fallback, the sky map too when it finds
             // nothing to mask
             if let (None, Some(o)) = (&tally.db, tally.last.as_mut()) {
@@ -554,7 +556,7 @@ impl SolverPool {
             outcome,
             attempts: tally.attempts,
             db: tally.db,
-            extract_count: cache.len(),
+            extract_count: cache.len() + masked_extractions,
         })
     }
 
@@ -562,7 +564,8 @@ impl SolverPool {
     /// (`skymask`): with a known FOV, each covering tier of 10° or more once, every centroid
     /// capped at [`search::known_fov_fallback`]'s patterns; otherwise the short search
     /// (`search::fallback_schedule`) over the plan's steps of 10° or more. A solve is recorded
-    /// as `sky_masked`; a failure keeps the original outcome and adds its attempts.
+    /// as `sky_masked`; a failure keeps the original outcome and adds its attempts. Returns the
+    /// extractions it made of the masked frame.
     fn solve_masked(
         &self,
         frame: &Frame,
@@ -570,7 +573,7 @@ impl SolverPool {
         steps: &[(usize, Option<FovPreset>)],
         t_total: Instant,
         tally: &mut Tally,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let (w, h) = (frame.width, frame.height);
         let known = known_fov(base, w);
         // Tiers (with their rung, when the FOV is unknown) the fallback may use
@@ -585,16 +588,16 @@ impl SolverPool {
         let fov = match (known, wide.first()) {
             (Some(f), _) => f,
             (None, Some((_, Some(p)))) => p.fov_deg,
-            _ => return Ok(()),
+            _ => return Ok(0),
         };
         if wide.is_empty() || !crate::skymask::wanted(base, fov) {
-            return Ok(());
+            return Ok(0);
         }
         let masked = self.rayon.install(|| crate::skymask::masked_frame(frame))?;
         #[cfg(test)]
         crate::skymask::probe::MAPPED_MS.set(Some(t_total.elapsed().as_secs_f32() * 1000.0));
         let Some(masked) = masked else {
-            return Ok(());
+            return Ok(0);
         };
         // A new cache: the old one holds the original frame's detections
         let mut cache = ExtractCache::default();
@@ -630,7 +633,7 @@ impl SolverPool {
                 Ok(tally.record_fallback(&tier.info, p.fov_deg, out))
             })?;
         }
-        Ok(())
+        Ok(cache.len())
     }
 
     /// One run of the narrow-field engine on the frame's richest extraction so far (extracting

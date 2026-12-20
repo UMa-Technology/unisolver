@@ -106,6 +106,13 @@ impl Tally {
         ok
     }
 
+    /// Unless it solved, the total time of the outcome reported brought up to date
+    fn bring_failure_up_to_date(&mut self, t_total: Instant) {
+        if let (None, Some(o)) = (&self.db, self.last.as_mut()) {
+            o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        }
+    }
+
     /// Records an attempt of a fallback (the centre's solve): it replaces the last outcome
     /// only when it solved, so a failure still reports the whole frame's own attempt
     fn record_fallback(&mut self, info: &TierInfo, fov_deg: f32, out: SolveOutcome) -> bool {
@@ -541,11 +548,6 @@ impl SolverPool {
         // search.
         if tally.db.is_none() {
             masked_extractions = self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
-            // A failure's total time covers the fallback, the sky map too when it finds
-            // nothing to mask
-            if let (None, Some(o)) = (&tally.db, tally.last.as_mut()) {
-                o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
-            }
         }
 
         let mut outcome = tally.last.ok_or_else(|| {
@@ -597,6 +599,8 @@ impl SolverPool {
         #[cfg(test)]
         crate::skymask::probe::MAPPED_MS.set(Some(t_total.elapsed().as_secs_f32() * 1000.0));
         let Some(masked) = masked else {
+            // nothing to mask: the failure's total time still covers the sky map
+            tally.bring_failure_up_to_date(t_total);
             return Ok(0);
         };
         // A new cache: the old one holds the original frame's detections
@@ -633,6 +637,7 @@ impl SolverPool {
                 Ok(tally.record_fallback(&tier.info, p.fov_deg, out))
             })?;
         }
+        tally.bring_failure_up_to_date(t_total);
         Ok(cache.len())
     }
 

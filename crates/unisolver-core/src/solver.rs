@@ -191,10 +191,10 @@ pub struct SolveOptions {
     /// short search. Ladders run the staged search's first two stages over their rungs of 10° or
     /// more (patterns from the 28 brightest on the first rung and the 24 brightest on the next
     /// two, no deep probe: a masked re-solve must not add more than half of a failing frame's
-    /// time); a known FOV takes one attempt with every
-    /// centroid, capped at 120 000 patterns rather than the whole `timeout_ms`. Frames that solve
-    /// never take it, nor frames without both a foreground and open sky; `SolveOutcome::sky_masked`
-    /// marks a solve from it. Default on.
+    /// time); a known FOV takes one attempt with every centroid, capped at 120 000 patterns
+    /// rather than the whole `timeout_ms`. Frames that solve never take it, nor frames without
+    /// both a foreground and open sky; `SolveOutcome::sky_masked` marks a solve from it.
+    /// Default on.
     #[serde(default = "default_true")]
     pub sky_mask: bool,
     /// Pools with the narrow-field engine only: approximate pointing (a mount's position). File

@@ -989,7 +989,9 @@ and `stellarium` when you ship the names pack. The example app lists them all un
     outshine the stars of a light-polluted sky. Blind wide-field solves spread their centroids
     over the frame (§1.3), which copes with a foreground in part of the frame; one that
     surrounds a narrow strip of sky, as between two lit buildings, still leaves too few stars.
-    Point higher, or frame more sky.
+    When a blind solve of a field 10° or wider fails, the engine now masks such a foreground and
+    solves the frame again before giving up (`SolveOptions::sky_mask`, default on). If that does
+    not help either, point higher, or frame more sky.
 
 ## 6. Versions and compatibility
 

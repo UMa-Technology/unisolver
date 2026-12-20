@@ -264,3 +264,46 @@ fn stats_time_both_steps() {
     assert!(s.applies && s.build_ms > 0.0 && s.fill_ms > 0.0 && s.extract_ms > 0.0);
     assert!((0.2..=0.4).contains(&s.sky_fraction), "{}", s.sky_fraction);
 }
+
+/// A calibrated camera makes the FOV known: the pool tries the tier covering it once on the
+/// frame and once on the masked frame, as a single solve does
+#[test]
+fn the_pool_masks_with_a_known_fov_too() {
+    let mut o = SolveOptions::new(30.0);
+    o.camera = Some(CameraParams::from_horizontal_fov(30.0, W, H).unwrap());
+    let route = |r: &PoolOutcome| -> Vec<(f32, SolveStatus)> {
+        r.attempts.iter().map(|a| (a.fov_deg, a.status)).collect()
+    };
+    let r = pool().solve_auto(&frame(), &o, &[]).unwrap();
+    assert!(
+        matches!(r.outcome.status, SolveStatus::Ok) && r.outcome.sky_masked,
+        "{:?}",
+        r.attempts
+    );
+    assert_eq!(
+        route(&r),
+        [(30.0, SolveStatus::NoMatch), (30.0, SolveStatus::Ok)]
+    );
+    assert!(r.db.is_some());
+    assert_near(r.outcome.solution.unwrap(), RA, DEC, 0.05);
+
+    // Nothing to solve behind the walls: the pool keeps its own failure and adds one attempt
+    let mut off = o.clone();
+    off.sky_mask = false;
+    let plain = pool().solve_auto(&starless_frame(), &off, &[]).unwrap();
+    let r = pool().solve_auto(&starless_frame(), &o, &[]).unwrap();
+    assert!(
+        !matches!(r.outcome.status, SolveStatus::Ok),
+        "{:?}",
+        r.attempts
+    );
+    assert_eq!(r.outcome.status, plain.outcome.status);
+    assert!(!r.outcome.sky_masked && r.db.is_none());
+    assert_eq!(
+        r.attempts.len(),
+        plain.attempts.len() + 1,
+        "{:?}",
+        r.attempts
+    );
+    assert_eq!(route(&r)[..plain.attempts.len()], route(&plain)[..]);
+}

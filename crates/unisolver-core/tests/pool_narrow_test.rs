@@ -367,6 +367,90 @@ fn narrow_blind_runs_once_after_every_tetra3_attempt() {
     );
 }
 
+/// `f`, a frame from `narrow_frame`, behind a dark wall over its left third: the wall keeps only
+/// the sky's background and noise, each 16-px block of it raised by 0–8 ADU (the noise is 2), so
+/// the sky mask takes it for foreground while no detection comes from it
+fn behind_a_wall(mut f: Frame) -> Frame {
+    let params = synth::RenderParams {
+        mag_limit: 12.5,
+        flux_mag8: 20_000.0,
+        ..Default::default()
+    };
+    let bare = synth::render(&[], &synth::look_at(0.0, 0.0, 0.0), 2.0, W, H, &params, 3);
+    let PixelData::LumaF32(v) = &mut f.pixels else {
+        unreachable!("frame_of makes LumaF32 frames")
+    };
+    for (i, p) in v.iter_mut().enumerate() {
+        let (x, y) = (i % W as usize, i / W as usize);
+        if x < W as usize / 3 {
+            *p = bare[i] + ((x / 16 * 7 + y / 16 * 13) % 9) as f32;
+        }
+    }
+    f
+}
+
+/// The sky-mask fallback comes after the narrow-field engine: a frame the engine solves after
+/// the tetra3 tiers never pays for the mask, though the mask would take it
+#[test]
+fn the_engine_runs_before_the_sky_mask() {
+    let f = behind_a_wall(patch_frame());
+    let ladder = aspect_ladder(W, H);
+    let mut no_mask = base();
+    no_mask.sky_mask = false;
+    let plain = tetra3_pool().solve_auto(&f, &no_mask, &ladder).unwrap();
+    // Without the engine the mask takes the frame: its short search follows the tetra3 attempts
+    let masked = tetra3_pool().solve_auto(&f, &base(), &ladder).unwrap();
+    assert_ne!(masked.outcome.status, SolveStatus::Ok);
+    assert!(
+        masked.attempts.len() > plain.attempts.len(),
+        "{:?}",
+        masked.attempts
+    );
+    // With it, the engine solves the frame right after the tetra3 attempts: no masked attempt
+    // comes first, and the mask is never built
+    let mut o = base();
+    o.narrow_blind = true;
+    let r = full_pool().solve_auto(&f, &o, &ladder).unwrap();
+    assert_eq!(r.outcome.status, SolveStatus::Ok, "{:?}", r.attempts);
+    assert!(!r.outcome.sky_masked);
+    let n = plain.attempts.len();
+    assert_eq!(route_of(&r)[..n], route_of(&plain)[..]);
+    assert_eq!(kinds(&r)[n..], [TierKind::Narrow], "{:?}", r.attempts);
+    let g = r.outcome.solution.unwrap();
+    assert!(off_arcmin(g.ra_deg, g.dec_deg, AIM) < 1.0);
+}
+
+/// ... and still runs when the engine fails: its short search follows the engine's attempt
+#[test]
+fn the_sky_mask_follows_a_failed_engine() {
+    // Stars neither the package nor the tetra3 tiers hold
+    let elsewhere = patch_sky((250.0, 60.0), 3.0, 60.0, 77);
+    let f = behind_a_wall(narrow_frame(&elsewhere, 250.0, 60.0, 2.0));
+    let ladder = aspect_ladder(W, H);
+    let mut o = base();
+    o.narrow_blind = true;
+    o.narrow_fallback_ms = 300;
+    let mut no_mask = o.clone();
+    no_mask.sky_mask = false;
+    let plain = full_pool().solve_auto(&f, &no_mask, &ladder).unwrap();
+    assert_eq!(
+        kinds(&plain).last(),
+        Some(&TierKind::Narrow),
+        "{:?}",
+        plain.attempts
+    );
+    let r = full_pool().solve_auto(&f, &o, &ladder).unwrap();
+    assert_ne!(r.outcome.status, SolveStatus::Ok, "{:?}", r.attempts);
+    assert!(!r.outcome.sky_masked);
+    let n = plain.attempts.len();
+    assert_eq!(kinds(&r)[..n], kinds(&plain)[..]);
+    assert!(
+        r.attempts.len() > n && kinds(&r)[n..].iter().all(|&k| k == TierKind::Tetra3),
+        "{:?}",
+        r.attempts
+    );
+}
+
 #[test]
 fn a_known_fov_no_tetra3_tier_covers_goes_to_the_engine_first() {
     let hints = [FovPreset {

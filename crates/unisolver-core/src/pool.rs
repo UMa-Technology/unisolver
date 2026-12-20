@@ -381,7 +381,8 @@ impl SolverPool {
     ///
     /// With the narrow-field engine registered, it is one step before or after the tetra3
     /// plan, never inside it: see `narrow::route` for when it runs. Without it, or for frames it
-    /// does not take, the tetra3 plan runs exactly as before.
+    /// does not take, the tetra3 plan runs exactly as before. The sky-mask fallback
+    /// (`SolveOptions::sky_mask`) comes last, after the engine too.
     pub fn solve_auto(
         &self,
         frame: &Frame,
@@ -523,12 +524,6 @@ impl SolverPool {
             })?;
         }
 
-        // The sky-mask fallback (`SolveOptions::sky_mask`): everything above failed, so the frame's
-        // lit foreground is painted over and the wide tiers get one short search.
-        if tally.db.is_none() {
-            self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
-        }
-
         #[cfg(feature = "narrow")]
         if tally.db.is_none() {
             if let Some((n, step)) = narrow.as_ref().filter(|(_, s)| s.when == When::AfterTetra3) {
@@ -536,6 +531,14 @@ impl SolverPool {
                     tally.record(&n.info, step.fov_deg, out);
                 }
             }
+        }
+
+        // The sky-mask fallback (`SolveOptions::sky_mask`): everything above failed, the
+        // narrow-field engine too (it goes first, so the frames it solves never pay for the
+        // mask), so the frame's lit foreground is painted over and the wide tiers get one short
+        // search.
+        if tally.db.is_none() {
+            self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
         }
 
         let mut outcome = tally.last.ok_or_else(|| {

@@ -9,7 +9,7 @@
 //! or banding; foreground changes from block to block. A block whose background strays from its
 //! neighbourhood by more than a fraction of the pixel noise (or of the quantisation step, when
 //! the noise is below it) is rough, and a block with a fifth of its 5×5 neighbourhood rough is
-//! foreground.
+//! foreground, as is a block whose background is not finite (NaN over a float frame's border).
 //!
 //! The frame is read in bands of one block row, binned as it is read; no buffer spans the frame.
 //!
@@ -336,7 +336,9 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
         }
     });
     // Sky: a rough share of the neighbourhood below the limit (the window is a product of its
-    // rows and columns, so the count runs along the rows and then down the columns)
+    // rows and columns, so the count runs along the rows and then down the columns), and a
+    // finite background. A block of NaN (a float frame's empty border) is never rough, as no
+    // comparison with NaN holds; as sky it would seed the fill with NaN, so it is painted over.
     let across: Vec<u8> = (0..rows * cols)
         .map(|i| {
             let (r, c) = (i / cols, i % cols);
@@ -353,7 +355,7 @@ pub(crate) fn build(frame: &Frame) -> Result<SkyMask> {
                 .iter()
                 .map(|&rr| across[rr * cols + c] as usize)
                 .sum();
-            (n as f32) / ((SPAN * SPAN) as f32) < SKY_MAX_ROUGH
+            (n as f32) / ((SPAN * SPAN) as f32) < SKY_MAX_ROUGH && bg[i].is_finite()
         })
         .collect();
     Ok(SkyMask {
@@ -1382,6 +1384,48 @@ mod tests {
         }
         let m = build(&f).unwrap();
         assert_eq!((m.lo, m.hi), (100.0, 900.0));
+    }
+
+    /// Whole blocks of NaN (a float frame's empty border) are never sky: the relaxation would
+    /// carry their NaN across the foreground, and the filled frame would be 0 there
+    #[test]
+    fn non_finite_blocks_are_not_sky() {
+        let mut f = textured_frame();
+        if let PixelData::LumaF32(v) = &mut f.pixels {
+            for row in v.as_chunks_mut::<1024>().0 {
+                row[960..].fill(f32::NAN);
+            }
+        }
+        let m = build(&f).unwrap();
+        assert!(m.applies());
+        assert!(
+            m.bg.iter().zip(&m.sky).all(|(b, &s)| b.is_finite() || !s),
+            "a sky block with a non-finite background"
+        );
+        let (field, _) = relaxed_field(&m);
+        assert!(field.iter().all(|v| v.is_finite()));
+        // The foreground and the NaN columns fill with the sky continued from the edge, as on
+        // the frame without NaN (`fill_noise_matches_the_sky`)
+        let g = fill(&f, &m).unwrap();
+        let px = u16_pixels(&g);
+        let scale = 65535.0 / (m.hi - m.lo);
+        let edge = (0..m.rows * m.cols)
+            .filter(|&i| m.sky[i])
+            .map(|i| i % m.cols)
+            .max()
+            .unwrap();
+        let sky_bg = (sky_level(edge * 16 + 8) - m.lo) * scale;
+        for xs in [700..940, 960..1024] {
+            let painted: Vec<f32> = (0..768)
+                .flat_map(|y| xs.clone().map(move |x| px[y * 1024 + x] as f32))
+                .collect();
+            assert!(painted.iter().all(|&p| p > 0.0), "{xs:?}: painted 0");
+            let mean = painted.iter().sum::<f32>() / painted.len() as f32;
+            assert!(
+                (mean - sky_bg).abs() < 3.0 * 4.0 * scale,
+                "{xs:?}: {mean} vs {sky_bg}"
+            );
+        }
     }
 
     #[test]

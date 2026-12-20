@@ -10,7 +10,7 @@
    against the image's own noise (at least one grey level on 8-bit images) are treated as lit
    foreground and filled with the surrounding sky background plus matching noise, and the
    frame is solved again with a short search: the first rung and the next two, or, for a known
-   FOV, one attempt capped at 120 000 patterns. On the 60 phone frames of the regression set,
+   FOV, one attempt capped at 480 000 patterns. On the 60 phone frames of the regression set,
    56 → 57 solve (the new one has a lit foreground over about three quarters of the frame); on
    22 new phone photos, 14 → 14; on the occluded frames of a 39° wide camera, 26 → 29 of 38.
    16 frames with no stars (walls, empty frames) solve neither before nor after. Every frame

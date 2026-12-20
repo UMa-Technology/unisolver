@@ -134,7 +134,11 @@ pub struct SolveOptions {
     /// On a failed blind solve, re-extract with the other profile (PhoneJpeg ↔
     /// CleanSensor) and solve once more. Triggers: a single blind solve on TooFew or
     /// NoMatch; inside a FOV ladder on TooFew only (NoMatch more likely means a wrong
-    /// FOV). Never for tracking (with a hint) or Custom. Worst case ≈ 2 × timeout_ms.
+    /// FOV). Never for tracking (with a hint) or Custom. Worst case ≈ 2 × timeout_ms, plus the
+    /// sky-mask fallback's re-solve when it runs (`sky_mask`): on a known FOV one more attempt
+    /// (in a pool, one per covering tier), capped at 480 000 patterns and by `timeout_ms`; on a
+    /// ladder its short search over up to three rungs, each pass (and its retry) capped by
+    /// `timeout_ms`.
     pub retry_alternate_profile: bool,
     /// Ladders only: after the staged search fails, search every rung again with every
     /// centroid and the full timeout (the exhaustive search). Off by default, so frames
@@ -185,16 +189,16 @@ pub struct SolveOptions {
     #[serde(default = "default_true")]
     pub solve_centre: bool,
     /// Blind solves of wide fields (FOV 10° or more, no tracking hint) only: when every other
-    /// step failed (the whole frame, the other extraction profile, the centre), map the frame's
-    /// open sky by the roughness of 16-px blocks, paint the textured foreground (lit buildings,
-    /// trees, walls) over with sky background and noise, and solve that frame once more with a
-    /// short search. Ladders run the staged search's first two stages over their rungs of 10° or
-    /// more (patterns from the 28 brightest on the first rung and the 24 brightest on the next
-    /// two, no deep probe: a masked re-solve must not add more than half of a failing frame's
-    /// time); a known FOV takes one attempt with every centroid, capped at 120 000 patterns
-    /// rather than the whole `timeout_ms`. Frames that solve never take it, nor frames without
-    /// both a foreground and open sky; `SolveOutcome::sky_masked` marks a solve from it.
-    /// Default on.
+    /// step failed (the whole frame, the other extraction profile, the centre, and in a pool the
+    /// narrow-field engine), map the frame's open sky by the roughness of 16-px blocks, paint the
+    /// textured foreground (lit buildings, trees, walls) over with sky background and noise, and
+    /// solve that frame once more with a short search. Ladders run the staged search's first two
+    /// stages over their rungs of 10° or more (patterns from the 28 brightest on the first rung
+    /// and the 24 brightest on the next two, no deep probe: a masked re-solve must not add more
+    /// than half of a failing frame's time); a known FOV takes one attempt with every centroid,
+    /// capped at 480 000 patterns rather than the whole `timeout_ms`. Frames that solve never
+    /// take it, nor frames without both a foreground and open sky; `SolveOutcome::sky_masked`
+    /// marks a solve from it. Default on.
     #[serde(default = "default_true")]
     pub sky_mask: bool,
     /// Pools with the narrow-field engine only: approximate pointing (a mount's position). File
@@ -427,7 +431,7 @@ impl Solver {
     /// The sky-mask fallback (`SolveOptions::sky_mask`) of a single solve that failed with
     /// `failed`: when `opts` wants it at its FOV (the camera's, when one is given) and the frame
     /// has a foreground to mask, one attempt on the masked frame with every centroid, capped at
-    /// [`crate::search::DEEP_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`
+    /// [`crate::search::HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`
     /// ([`crate::search::known_fov_fallback`]). That solve when it solves; otherwise `failed`,
     /// its total time brought up to date.
     fn solve_masked(
@@ -1348,8 +1352,8 @@ mod tests {
         );
     }
 
-    /// A known FOV's sky-mask fallback is one attempt with every centroid, capped at the deep
-    /// probe's pattern budget rather than the whole timeout, which still caps it
+    /// A known FOV's sky-mask fallback is one attempt with every centroid, capped at the hinted
+    /// probe's pattern budget (480 000) rather than the whole timeout, which still caps it
     #[test]
     fn the_known_fov_fallback_carries_its_pattern_cap() {
         for t in [Some(1234), None] {
@@ -1358,9 +1362,10 @@ mod tests {
             let mut o = SolveOptions::new(40.0);
             o.timeout_ms = t;
             let cfg = pass_config(&o, 800, 600, &pass).unwrap();
+            assert_eq!(cfg.max_patterns_checked, Some(480_000));
             assert_eq!(
                 cfg.max_patterns_checked,
-                Some(crate::search::DEEP_PROBE_PATTERNS)
+                Some(crate::search::HINTED_PROBE_PATTERNS)
             );
             assert_eq!(cfg.pattern_checking_stars, u32::MAX);
             assert_eq!(cfg.solve_timeout_ms, t);

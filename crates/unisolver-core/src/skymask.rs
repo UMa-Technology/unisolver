@@ -35,8 +35,8 @@ pub(crate) const BIN: usize = 2;
 pub(crate) const BLOCK: usize = 8;
 /// A block is rough when its background strays from its neighbourhood median by more than
 /// this many quarters of the noise (a block's background, the mean of the middle half of its 64
-/// binned values, carries about 1/5.7 of their noise, so smooth sky stays clear while texture
-/// is far above it)
+/// binned values, carries about 1/7.3 of their noise when it is Gaussian, so smooth sky stays
+/// clear while texture is far above it)
 pub(crate) const ROUGH_K: f32 = 3.0;
 /// Neighbourhood radius in blocks (a 5×5 window)
 pub(crate) const NEIGHBOURHOOD: usize = 2;
@@ -1247,11 +1247,12 @@ pub(crate) mod tests {
     }
 
     /// A float frame's empty border is neither sky nor foreground: clean sky with NaN along an
-    /// edge (64 px, 8% of the blocks or more) has nothing to mask, and a real foreground beside
-    /// the border still has. The sky's gradient runs along the border: across it, the blocks
-    /// next to the border are compared with neighbours on one side only, whose median lies a
-    /// block's gradient away: on this sky (8 units a block, 3 times the threshold) a strip of 3
-    /// or 4 block columns (5–7% of the finite blocks) reads as foreground.
+    /// edge (64 px: 6% of the blocks along a side, 8% along the top or bottom) has nothing to
+    /// mask, and a real foreground beside the border still has. The sky's gradient runs along
+    /// the border: across it, the blocks next to the border are compared with neighbours on one
+    /// side only, whose median lies a block's gradient away: on this sky (8 units a block, 3
+    /// times the threshold) a strip of 3 or 4 block columns (5–7% of the finite blocks) reads as
+    /// foreground.
     #[test]
     fn non_finite_blocks_are_not_foreground() {
         for edge in 0..4 {

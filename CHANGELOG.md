@@ -17,11 +17,12 @@
    before nor after. Every frame that solved before still solves at the same position (within
    0.01°) and in the same time (median +0.1%). Failing frames that do not take the fallback pay
    a median of 3 ms more; those that take it and still fail pay a median of 49% (at most 65%)
-   of their failure time more on the ladder path, and 40% (at most 41%) more in a pool given a
-   FOV hint, which still runs a ladder. With the FOV known (a single database given the FOV),
-   the wide camera's frames go 27 → 29 of 38, the regression set's new solve also solves given
-   its 43°, and the failures of 200 ms or more that take the fallback pay a median of 46% (at
-   most 75%) more (the two shorter ones 15 and 99 ms). The mask itself costs 1–15 ms: 1.4 ms on
+   of their failure time more on the ladder path (failures of 1 s or more), and 40% (at most
+   41%) more in a pool given a FOV hint, which still runs a ladder (failures of 200 ms or
+   more). With the FOV known (a single database given the FOV), the wide camera's frames go
+   27 → 29 of 38, the regression set's new solve also solves given its 43°, and the failures of
+   200 ms or more that take the fallback pay a median of 46% (at most 75%) more (the two
+   shorter ones 15 and 99 ms more). The mask itself costs 1–15 ms: 1.4 ms on
    a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
    `SolveOptions::sky_mask` (default on) turns it off and `SolveOutcome::sky_masked` marks a
    solve that came from it; solvecli has `--no-sky-mask` and adds ` sky-masked` to such

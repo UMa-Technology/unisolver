@@ -94,7 +94,8 @@ pub(crate) fn schedule(
 /// The sky-mask fallback's short search: the first stage (the likeliest rung with 28 pattern
 /// stars) and the two sweep rungs with 24. Nothing else: no deep probe, no thorough pass.
 /// A masked re-solve must not add more than half of a failing frame's time, and the deep
-/// probe alone overran that.
+/// probe alone overran that. Its passes are [`schedule`]'s first two stages and must change
+/// with them.
 pub(crate) fn fallback_schedule(rungs: usize, timeout_ms: Option<u64>) -> Vec<Pass> {
     let pass = |rung, pattern_stars, max_patterns| Pass {
         rung,

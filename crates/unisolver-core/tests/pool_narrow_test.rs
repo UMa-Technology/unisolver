@@ -390,7 +390,7 @@ fn behind_a_wall(mut f: Frame) -> Frame {
 }
 
 /// The sky-mask fallback comes after the narrow-field engine: a frame the engine solves after
-/// the tetra3 tiers never pays for the mask, though the mask would take it
+/// the tetra3 tiers gets no masked attempt, though the mask would take it
 #[test]
 fn the_engine_runs_before_the_sky_mask() {
     let f = behind_a_wall(patch_frame());
@@ -406,8 +406,8 @@ fn the_engine_runs_before_the_sky_mask() {
         "{:?}",
         masked.attempts
     );
-    // With it, the engine solves the frame right after the tetra3 attempts: no masked attempt
-    // comes first, and the mask is never built
+    // With it, the engine solves the frame right after the tetra3 attempts, and no masked
+    // attempt comes before or after it
     let mut o = base();
     o.narrow_blind = true;
     let r = full_pool().solve_auto(&f, &o, &ladder).unwrap();

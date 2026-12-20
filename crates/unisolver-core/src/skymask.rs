@@ -31,8 +31,9 @@ pub(crate) const BIN: usize = 2;
 /// Block edge in binned pixels (16 source pixels)
 pub(crate) const BLOCK: usize = 8;
 /// A block is rough when its background strays from its neighbourhood median by more than
-/// this many quarters of the noise (a block mean carries about an eighth of the pixel noise,
-/// so smooth sky stays clear while texture is far above it)
+/// this many quarters of the noise (a block's background, the mean of the middle half of its 64
+/// binned values, carries about 1/5.7 of their noise, so smooth sky stays clear while texture
+/// is far above it)
 pub(crate) const ROUGH_K: f32 = 3.0;
 /// Neighbourhood radius in blocks (a 5×5 window)
 pub(crate) const NEIGHBOURHOOD: usize = 2;
@@ -432,7 +433,10 @@ fn noise_table() -> Vec<f32> {
 
 /// The relaxation stops once a cycle changes no block by this share of the noise (or of one
 /// output step, when the noise is below it, so never at 0): a cycle's change is about what is
-/// left to converge, a tenth of the noise is well under the noise the fill adds ...
+/// left to converge, a tenth of the noise is well under the noise the fill adds ... The change
+/// bounds what is left as long as each cycle at least halves the error (a cycle that leaves ρ
+/// of it leaves about the change × ρ / (1 − ρ)); the harmonic-ramp test stops 0.012 from the
+/// answer at a tolerance of 0.1.
 const RELAX_TOLERANCE: f32 = 0.1;
 /// ... or after this many cycles. Real frames (phone photos with a lit foreground over half the
 /// frame, a wide camera's ring of buildings) stop after 3 to 7, within a tenth of the sky noise
@@ -440,7 +444,10 @@ const RELAX_TOLERANCE: f32 = 0.1;
 const RELAX_CYCLES: usize = 10;
 /// Coarser grids are made until the longer side has this many cells or fewer ...
 const RELAX_COARSEST: usize = 4;
-/// ... and a cycle runs this many Gauss–Seidel sweeps on the smallest
+/// ... and a cycle runs this many Gauss–Seidel sweeps on the smallest: enough to solve it, not
+/// only smooth it, as 32 sweeps carry a change across 4 cells many times over, and they cost
+/// nothing on 16 cells. (The coarsening also stops early when the grid above would have no
+/// free cell left.)
 const RELAX_COARSEST_SWEEPS: usize = 32;
 
 /// A free cell of a relaxation grid: its index, its 4 neighbours (a missing one points one past
@@ -533,7 +540,10 @@ impl Grid {
     }
 
     /// The grid above: 2×2 cells merged. A merged cell over any held cell is held, its
-    /// correction 0 as at the sky, so every level stays anchored to the sky.
+    /// correction 0 as at the sky, so every level stays anchored to the sky. The grids above
+    /// then see the sky reach up to a cell further than it does; the fine sweeps settle the
+    /// cells next to it, and the harmonic-ramp test checks that the cycles still converge to
+    /// the fine grid's answer.
     fn coarser(&self) -> Grid {
         let (cols, rows) = (self.cols.div_ceil(2), self.rows.div_ceil(2));
         let mut held = vec![false; cols * rows];
@@ -555,7 +565,10 @@ impl Grid {
         }
     }
 
-    /// Adds the residual of every free cell to the cell above it (in `up`)
+    /// Adds the residual of every free cell to the cell above it (in `up`). The sum, not the
+    /// mean: a sweep solves (mean of the neighbours) − u = f, which is a quarter of the cell
+    /// spacing squared times the Laplacian, and the spacing doubles on the grid above, so its
+    /// right-hand side is 4 × the mean of the 4 residuals under it.
     fn restrict(&self, u: &[f32], f: &[f32], up: &mut [f32]) {
         for (&Cell { at, near, inv }, link) in self.cells.iter().zip(&self.links) {
             let [a, b, c, d] = near.map(|j| u[j as usize]);
@@ -581,7 +594,9 @@ fn w_cycle(grids: &[Grid], u: &mut [f32], f: &[f32], work: &mut [(Vec<f32>, Vec<
     let [grid, rest @ ..] = grids else {
         return;
     };
-    let ([(e, r), ..], above) = work.split_at_mut(1.min(work.len())) else {
+    // This level's correction and right-hand side are lent out together with the rest of
+    // `work`, which the grids above use while they are; no work left means the smallest grid
+    let Some(((e, r), above)) = work.split_first_mut() else {
         grid.smooth(u, f, RELAX_COARSEST_SWEEPS);
         return;
     };

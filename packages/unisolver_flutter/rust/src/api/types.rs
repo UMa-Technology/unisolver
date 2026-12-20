@@ -1205,7 +1205,8 @@ pub struct PoolOutcomeDto {
     pub attempts: Vec<PoolAttemptDto>,
     /// Tier that solved it (null on failure). Annotate with this tier: narrow tiers are denser
     pub db: Option<String>,
-    /// Extractions actually performed (evidence of reuse across tiers)
+    /// Extractions actually performed (evidence of reuse across tiers), the sky-mask
+    /// fallback's of the masked frame included
     pub extract_count: u32,
 }
 

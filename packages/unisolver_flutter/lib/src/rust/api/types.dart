@@ -1042,7 +1042,8 @@ class PoolOutcomeDto {
   /// Tier that solved it (null on failure). Annotate with this tier: narrow tiers are denser
   final String? db;
 
-  /// Extractions actually performed (evidence of reuse across tiers)
+  /// Extractions actually performed (evidence of reuse across tiers), the sky-mask
+  /// fallback's of the masked frame included
   final int extractCount;
 
   const PoolOutcomeDto({

@@ -465,6 +465,8 @@ Routing (no configuration needed; the same rules as the single-database ladder):
   ladder**, only tiers covering it.
 - Extraction runs once and is reused across tiers (`res.extractCount`): a 26 Mpx frame
   takes seconds to extract, and re-extracting per rung would be an order of magnitude slower.
+  The count includes the retry with the other extraction profile and, for a wide frame that
+  fails everywhere, the extraction of its sky-masked copy.
 - Desktop builds can also register a narrow-field package (`pool.registerNarrow`, found by
   `openDir` too). It only takes frames whose known FOV is narrower than about 3°, before the
   tetra3 tiers when none covers the FOV and after them otherwise; frames of unknown FOV never

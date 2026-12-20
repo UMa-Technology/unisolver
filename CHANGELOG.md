@@ -25,8 +25,9 @@
    shorter ones 15 and 99 ms more). The mask itself costs 1–15 ms: 1.4 ms on
    a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
    `SolveOptions::sky_mask` (default on) turns it off and `SolveOutcome::sky_masked` marks a
-   solve that came from it; solvecli has `--no-sky-mask` and adds ` sky-masked` to such
-   solves. The C library and the Flutter plugin keep the default and expose no new field.
+   solve that came from it (a pool's `extract_count` counts the masked frame's extraction);
+   solvecli has `--no-sky-mask` and adds ` sky-masked` to such solves. The C library and the
+   Flutter plugin keep the default and expose no new field.
 
 ## 2026-11-25 — v0.7.4
 

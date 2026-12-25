@@ -60,7 +60,7 @@ fn known_fov(
         });
     }
     let first = ladder.first()?;
-    crate::solver::first_rung_informed(ladder, width, height).then(|| KnownFov {
+    crate::solver::first_rung_informed(ladder, width, height).then_some(KnownFov {
         fov_deg: first.fov_deg,
         tolerance: (first.max_error_deg / first.fov_deg) as f64,
     })

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-25 — v0.7.6
+
 1. **Stacked, stretched deep-sky frames solve from their stars' cores.** A smart telescope's
    previews and processed JPEGs carry light the extraction thresholds (σ10, σ5) were not set
    for. Nebulosity passes them as blobs that swallow the stars lying on them and outweigh the

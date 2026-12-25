@@ -16,7 +16,10 @@ TARGET="${1:-origin/main}"
 git merge-base --is-ancestor "$TARGET" origin/main || { echo "error: $TARGET is not on origin/main" >&2; exit 2; }
 OLD=$(git rev-parse -q --verify --short github 2>/dev/null || echo '(none)')
 echo "==> github: $OLD -> $(git rev-parse --short "$TARGET")"
-[ "$OLD" = '(none)' ] || git log --oneline -50 "github..$TARGET"
+if [ "$OLD" != '(none)' ]; then
+  git log --oneline -50 "refs/heads/github..$TARGET"
+  scripts/ci/check_commit_messages.sh "refs/heads/github..$TARGET"
+fi
 git branch -f --no-track github "$TARGET"
 git push -q origin github
 git push github github:main

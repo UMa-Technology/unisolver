@@ -133,7 +133,8 @@ pub struct SolveOutcome {
     pub centroids: Vec<CentroidOut>,
     pub timing: Timing,
     /// The extraction was retried with the other profile: on Ok the solution came
-    /// from it; on failure both were tried. See SolveOptions::retry_alternate_profile.
+    /// from it; on failure both were tried. Also set on a solve that came from the star-cores
+    /// fallback's raised threshold (fields below 10°). See SolveOptions::retry_alternate_profile.
     pub extraction_retried: bool,
     /// Median axis ratio of the brightest quarter of centroids (see
     /// [`median_elongation`]): a star-shape diagnostic that separates "stars trailed

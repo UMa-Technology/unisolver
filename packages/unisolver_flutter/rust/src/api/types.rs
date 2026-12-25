@@ -325,6 +325,13 @@ pub struct SolveOptionsDto {
     /// Pools with the narrow-field engine only: the most time it gets after the tetra3 tiers
     /// failed, ms (also capped by `timeoutMs`); 0 never runs it after them; null keeps 2000.
     pub narrow_fallback_ms: Option<u32>,
+    /// Pools (`solveImageFileAuto`, `solveFrameAuto`) only: `fovEstimateDeg` is the frame's
+    /// FOV, within `fovMaxErrorDeg` (12% of it and at least 0.3° when null), and the pool tries
+    /// it on the tiers covering it and nothing else: no header hint, no ladder, no sweep. A
+    /// frame of another FOV fails. A wide tolerance states a range (2.75 with 2.25 is 0.5–5°).
+    /// Unused with a camera or a tracking hint. Off by default: a pool then uses neither field.
+    #[frb(default = false)]
+    pub strict_fov: bool,
 }
 
 impl SolveOptionsDto {
@@ -350,6 +357,7 @@ impl SolveOptionsDto {
             pointing_hint: None,
             narrow_blind: false,
             narrow_fallback_ms: None,
+            strict_fov: false,
         }
     }
 }
@@ -374,6 +382,7 @@ impl TryFrom<SolveOptionsDto> for core::SolveOptions {
         o.refine_scale = d.refine_scale;
         o.pointing_hint = d.pointing_hint.map(Into::into);
         o.narrow_blind = d.narrow_blind;
+        o.strict_fov = d.strict_fov;
         if let Some(ms) = d.narrow_fallback_ms {
             o.narrow_fallback_ms = ms as u64;
         }

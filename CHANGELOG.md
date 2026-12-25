@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+1. **Stacked, stretched deep-sky frames solve from their stars' cores.** A smart telescope's
+   previews and processed JPEGs carry light the extraction thresholds (σ10, σ5) were not set
+   for. Nebulosity passes them as blobs that swallow the stars lying on them and outweigh the
+   rest, and a bright star's halo swells its blob until it takes in its neighbours and moves
+   its centroid by pixels, so the brightest detections are not stars or sit off them. When
+   every other step has failed on a blind solve of a field below 10°, the frame is now
+   extracted again at rising thresholds (σ45, doubling up to σ1440, until a list solves or
+   fewer than five detections are left), and each list gets one short attempt (patterns from
+   its 20 brightest, at twice the databases' pattern tolerance) on the FOV, on each ladder
+   rung below 10° or, in a pool, on each narrow step of the plan. On 112 frames from a smart
+   telescope's gallery (stacked previews about 2° wide, 2–29 Mpx), 61 → 91 solve; 17 of the
+   rest hold no field to solve (the Sun, the Moon, landscapes, a stitched panorama, star
+   trails) and four are deep-sky frames (two of M42, one of IC 410, a mosaic). On 36 processed
+   previews of about 1.5 Mpx, crops of 0.7–3.9°, 3 → 31 solve; the rest are the Moon and four
+   crops.
+   Each of the 58 new solves lies within 0.5° of the target its frame is labelled with, and
+   each of the 64 frames that solved before solves at the same position through the same
+   attempts, in the same time. A frame the fallback solves has first failed every other step
+   (about 5 s on a desktop with four tiers and no FOV hint) and then takes a median of 0.1 s
+   more, at most 0.8 s. Frames that still fail pay a median of 33 ms (1%) more on the first
+   set, where those without stars stop after a threshold or two, and at most 0.8 s (15%); the
+   five of the second set, which run most of the thresholds on all twelve narrow steps, pay
+   0.5–1.4 s (10–27%). The fallback follows `SolveOptions::retry_alternate_profile` (default
+   on) and never runs for tracking or a custom extraction; a solve from it reports
+   `extraction_retried`, and a pool's `extract_count` counts its extractions (up to six). No
+   option or field is new: the C library, the Flutter plugin and solvecli take it as they
+   are.
+2. **`strict_fov`: a pool tries the caller's FOV and nothing else.** A new option, off by
+   default, for callers who know the frame's FOV (a telescope's optics, a fixed lens). With
+   it a pool's automatic solve takes `fov_estimate_deg` within `fov_max_error_deg` (12% of
+   it, at least 0.3°, when unset) as its whole plan: that one rung on the tiers its
+   tolerance reaches, searched in stages. Header hints, the aspect ladder and the other
+   tiers' sweeps are left out, so the solve ends, or reaches a fallback, after those tiers
+   alone. On the 148 frames of entry 1, with four tiers and the FOV given 5% off, all 122
+   that solve without the option solve with it, at centres within 2.5″: the 58 the
+   star-cores fallback solves in 0.17 s instead of 4.3 s (medians; at most 0.5 s), the 64
+   the regular search solves in 73 ms instead of 2.3 s. A wide tolerance states a range:
+   2.75 with 2.25 (0.5–5°) solves the 121 frames inside it, the fallback's in 0.28 s (at
+   most 0.9 s). A frame that does not have the stated FOV fails, in about 0.4 s: solve again
+   without the option when the frame may be anything. With the narrow-field package
+   registered, the engine's fallback step still comes before the star cores and takes its
+   `narrow_fallback_ms` (2 s) on a stacked frame it cannot solve (2.2 s in all on the
+   previews; 0.19 s with it set to 0).
+   Without the option nothing changes: a pool uses neither field (Rust, Dart), and the C
+   library's `fov_deg` and `solvecli --pool --fov` go first while every tier they have not
+   reached still sweeps its range. Six previews solved both ways with the build before and
+   after make the same attempts and reach the same centres. Dart:
+   `SolveOptionsDto.strictFov`, an optional constructor argument, so calls written before it
+   compile as they are. C: `"strict_fov": true` next to `fov_deg`; without `fov_deg` or
+   `camera` it is an error. solvecli: `--strict-fov`, `--fov-error`, `--narrow-fallback-ms`.
+   The C documentation said a pool given `fov_deg` tries only the tiers covering it; it
+   never did, and now says what happens.
+
 ## 2026-12-20 — v0.7.5
 
 1. **Wide frames with a lit foreground solve from the sky that is left.** Trees, buildings or

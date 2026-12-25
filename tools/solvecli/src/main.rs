@@ -25,6 +25,14 @@ struct Cli {
     /// Known horizontal FOV (skips the preset ladder)
     #[arg(long)]
     fov: Option<f32>,
+    /// Tolerance of --fov, degrees (default: 12% of it; with --pool at least 0.3°). A wide one
+    /// states a range: --fov 2.75 --fov-error 2.25 is 0.5–5°
+    #[arg(long, requires = "fov")]
+    fov_error: Option<f32>,
+    /// --pool with --fov: try that FOV on the tiers covering it and nothing else (no sweep of
+    /// the other tiers after it)
+    #[arg(long, requires = "fov")]
+    strict_fov: bool,
     /// Write an annotated PNG per image into this directory
     #[arg(long)]
     annotate_dir: Option<PathBuf>,
@@ -104,6 +112,10 @@ struct Cli {
     /// narrow-field engine
     #[arg(long)]
     narrow_blind: bool,
+    /// --pool: the most the narrow-field engine gets after the tetra3 tiers failed on a known
+    /// narrow FOV, ms (default 2000; 0 never runs it there)
+    #[arg(long)]
+    narrow_fallback_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -504,12 +516,15 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             let hints = match cli.fov {
                 Some(fov) => vec![FovPreset {
                     fov_deg: fov,
-                    max_error_deg: (fov * 0.12).max(0.3),
+                    max_error_deg: cli.fov_error.unwrap_or((fov * 0.12).max(0.3)),
                 }],
                 None => unisolver_core::presets_with_hints(&meta, w, h),
             };
-            // Calibrated camera: the focal length fixes the FOV; the pool picks tiers by it, no ladder
+            // --strict-fov: the pool takes the FOV from the options and leaves the hints unused
             let mut base = base.clone();
+            base.fov_max_error_deg = cli.fov_error;
+            base.strict_fov = cli.strict_fov;
+            // Calibrated camera: the focal length fixes the FOV; the pool picks tiers by it, no ladder
             if let Some(cam) = &camera_params {
                 base.fov_estimate_deg = cam.horizontal_fov_deg(w) as f32;
                 base.camera = Some(cam.clone());
@@ -524,6 +539,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         radius_deg: cli.hint_radius,
                     });
             base.narrow_blind = cli.narrow_blind;
+            if let Some(ms) = cli.narrow_fallback_ms {
+                base.narrow_fallback_ms = ms;
+            }
             meta.apply_pointing(&mut base);
             let r = p.solve_auto(&frame, &base, &hints)?;
             db_used = r.db;
@@ -583,7 +601,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             } else if let Some(fov) = cli.fov {
                 let mut o = base.clone();
                 o.fov_estimate_deg = fov;
-                o.fov_max_error_deg = Some(fov * 0.12);
+                o.fov_max_error_deg = Some(cli.fov_error.unwrap_or(fov * 0.12));
                 let out = single.solve(&frame, &o)?;
                 let a = vec![FovAttempt {
                     fov_deg: fov,

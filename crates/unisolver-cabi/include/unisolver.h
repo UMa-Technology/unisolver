@@ -208,8 +208,9 @@ char *unisolver_pool_solve_image_json(const UnisolverPool *pool,
                                       char **error_out);
 
 /**
- * Pool solve with options: `opts_json` as [`unisolver_solve_image_json_opts`]. With
- * `fov_deg` or `camera`, only tiers covering that FOV are tried; no ladder.
+ * Pool solve with options: `opts_json` as [`unisolver_solve_image_json_opts`]. With `camera`,
+ * or `fov_deg` and `strict_fov`, only tiers covering that FOV are tried; `fov_deg` alone goes
+ * first and the tiers it has not reached still sweep their ranges.
  *
  * # Safety
  * `pool` is live; `path` is a valid NUL-terminated string; `opts_json` is NULL or a valid NUL-terminated string.

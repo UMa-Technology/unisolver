@@ -157,6 +157,12 @@ struct SolveOptsJson {
     fov_deg: Option<f32>,
     /// FOV tolerance (degrees); defaults to 12% of fov_deg
     fov_max_error_deg: Option<f32>,
+    /// Pool solves only, with `fov_deg`: try that FOV on the tiers covering it and nothing
+    /// else. Without it a pool tries `fov_deg` first and still sweeps every tier it has not
+    /// reached, so a frame of another FOV is found; with it such a frame fails, and one that
+    /// needs a fallback reaches it after those tiers alone. A wide `fov_max_error_deg` states a
+    /// range (2.75 with 2.25 is 0.5–5°). Default false
+    strict_fov: bool,
     /// Calibrated camera (pass back the `camera` from unisolver_calibration_fit_json unchanged)
     camera: Option<core::CameraParams>,
     /// Tracking: the previous frame's attitude [w,x,y,z]. **Needs fov_deg or camera too**
@@ -212,6 +218,7 @@ impl Default for SolveOptsJson {
         Self {
             fov_deg: None,
             fov_max_error_deg: None,
+            strict_fov: false,
             camera: None,
             attitude_hint_wxyz: None,
             hint_uncertainty_deg: d.hint_uncertainty_deg,
@@ -263,6 +270,10 @@ impl SolveOptsJson {
         o.fov_max_error_deg = self
             .fov_max_error_deg
             .or_else(|| self.fov_deg.map(|f| (f * 0.12).max(0.3)));
+        if self.strict_fov && !known {
+            return Err("strict_fov needs fov_deg (the FOV it is strict about)".into());
+        }
+        o.strict_fov = self.strict_fov;
         o.attitude_hint = self.attitude_hint_wxyz;
         o.hint_uncertainty_deg = self.hint_uncertainty_deg;
         o.strict_hint = self.strict_hint;
@@ -818,8 +829,9 @@ pub unsafe extern "C" fn unisolver_pool_solve_image_json(
     }
 }
 
-/// Pool solve with options: `opts_json` as [`unisolver_solve_image_json_opts`]. With
-/// `fov_deg` or `camera`, only tiers covering that FOV are tried; no ladder.
+/// Pool solve with options: `opts_json` as [`unisolver_solve_image_json_opts`]. With `camera`,
+/// or `fov_deg` and `strict_fov`, only tiers covering that FOV are tried; `fov_deg` alone goes
+/// first and the tiers it has not reached still sweep their ranges.
 ///
 /// # Safety
 /// `pool` is live; `path` is a valid NUL-terminated string; `opts_json` is NULL or a valid NUL-terminated string.
@@ -1682,6 +1694,59 @@ mod tests {
         assert!(json.contains("\"status\":\"Ok\""), "{json}");
         assert!(json.contains("\"db\":\"unisolver_8_15\""), "{json}");
         unsafe { unisolver_string_free(out) };
+
+        // `fov_deg` alone is tried first and the sweep still follows, so a wrong one finds
+        // the frame as before; with `strict_fov` it is the whole plan (the tiers covering it,
+        // that rung) and a wrong one fails there
+        let solve = |opts: &str| -> serde_json::Value {
+            let mut err: *mut c_char = std::ptr::null_mut();
+            let opts = CString::new(opts).unwrap();
+            let out = unsafe {
+                unisolver_pool_solve_image_json_opts(pool, cp.as_ptr(), opts.as_ptr(), &mut err)
+            };
+            assert!(!out.is_null());
+            let v = serde_json::from_str(unsafe { CStr::from_ptr(out) }.to_str().unwrap()).unwrap();
+            unsafe { unisolver_string_free(out) };
+            v
+        };
+        let v = solve(r#"{"fov_deg":10.0}"#);
+        assert_eq!(
+            (&v["status"], &v["db"]),
+            (&"Ok".into(), &"unisolver_8_15".into()),
+            "{v}"
+        );
+        assert_eq!(v["attempts"].as_array().unwrap().len(), 1, "{v}");
+        let v = solve(r#"{"fov_deg":20.0}"#);
+        assert_eq!(
+            (&v["status"], &v["db"]),
+            (&"Ok".into(), &"unisolver_8_15".into()),
+            "{v}"
+        );
+        assert!(v["attempts"].as_array().unwrap().len() > 1, "{v}");
+        assert_eq!(v["attempts"][0]["fov_deg"], 20.0, "{v}");
+        let v = solve(r#"{"fov_deg":20.0,"strict_fov":true}"#);
+        assert_ne!(v["status"], "Ok", "{v}");
+        let attempts = v["attempts"].as_array().unwrap();
+        assert!(
+            !attempts.is_empty() && attempts.iter().all(|a| a["fov_deg"] == 20.0),
+            "{v}"
+        );
+        let v = solve(r#"{"fov_deg":10.0,"strict_fov":true}"#);
+        assert_eq!(
+            (&v["status"], &v["db"]),
+            (&"Ok".into(), &"unisolver_8_15".into()),
+            "{v}"
+        );
+        assert_eq!(v["attempts"].as_array().unwrap().len(), 1, "{v}");
+        // strict about nothing: an error, not a solve around the placeholder FOV
+        let opts = CString::new(r#"{"strict_fov":true}"#).unwrap();
+        let out = unsafe {
+            unisolver_pool_solve_image_json_opts(pool, cp.as_ptr(), opts.as_ptr(), &mut err)
+        };
+        assert!(out.is_null());
+        let msg = unsafe { CStr::from_ptr(err) }.to_str().unwrap().to_string();
+        assert!(msg.contains("strict_fov needs fov_deg"), "{msg}");
+        unsafe { unisolver_string_free(err) };
 
         unsafe {
             unisolver_pool_close(pool);

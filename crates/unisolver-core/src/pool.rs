@@ -75,7 +75,7 @@ pub struct PoolOutcome {
     pub db: Option<String>,
     /// Extractions actually performed (a dozen-rung ladder still extracts once or
     /// twice; the second only when retrying with the other profile), those of the sky-mask
-    /// fallback's masked frame included
+    /// fallback's masked frame and of the star-cores fallback's thresholds included
     pub extract_count: usize,
 }
 
@@ -387,6 +387,12 @@ impl SolverPool {
     /// A calibrated camera or tracking (with attitude_hint) **does not sweep**: the FOV is
     /// known, so only tiers covering it are tried.
     ///
+    /// With `SolveOptions::strict_fov` (and neither of the above) the caller's own FOV,
+    /// `fov_estimate_deg` within `fov_max_error_deg`, is the whole plan: that one rung on the
+    /// tiers its tolerance reaches, searched in stages like a ladder's first rung. `hints` is
+    /// not used and no tier sweeps, so a frame that does not have that FOV fails, and one that
+    /// needs a fallback reaches it after those tiers alone.
+    ///
     /// With the narrow-field engine registered, it is one step before or after the tetra3
     /// plan, never inside it: see `narrow::route` for when it runs. Without it, or for frames it
     /// does not take, the tetra3 plan runs exactly as before. The sky-mask fallback
@@ -413,7 +419,11 @@ impl SolverPool {
             .map(|t| (t.info.min_fov_deg, t.info.max_fov_deg))
             .collect();
 
-        let ladder = with_focal_hint(base, w, h, hints);
+        let stated = stated_fov(base);
+        let ladder = match stated {
+            Some(p) => vec![p],
+            None => with_focal_hint(base, w, h, hints),
+        };
         let steps: Vec<(usize, Option<FovPreset>)> = match known_fov(base, w) {
             Some(fov) => {
                 let mut cands = covering(&spans, fov);
@@ -424,7 +434,8 @@ impl SolverPool {
                 }
                 cands.into_iter().map(|i| (i, None)).collect()
             }
-            None => plan(&spans, &ladder)
+            None => stated
+                .map_or_else(|| plan(&spans, &ladder), |p| stated_plan(&spans, p))
                 .into_iter()
                 .map(|(i, p)| (i, Some(p)))
                 .collect(),
@@ -550,6 +561,13 @@ impl SolverPool {
             masked_extractions = self.solve_masked(frame, base, &steps, t_total, &mut tally)?;
         }
 
+        // The star-cores fallback (`cores`), last of all: the narrow tiers get a short search
+        // on what a raised threshold leaves of a stacked, stretched frame.
+        let mut cores_extractions = 0;
+        if tally.db.is_none() {
+            cores_extractions = self.solve_cores(frame, base, &steps, t_total, &mut tally)?;
+        }
+
         let mut outcome = tally.last.ok_or_else(|| {
             CoreError::InvalidInput("no tier covers this frame (empty routing plan)".into())
         })?;
@@ -558,8 +576,50 @@ impl SolverPool {
             outcome,
             attempts: tally.attempts,
             db: tally.db,
-            extract_count: cache.len() + masked_extractions,
+            extract_count: cache.len() + masked_extractions + cores_extractions,
         })
+    }
+
+    /// The star-cores fallback of `solve_auto` (`cores`): at each threshold, one attempt on
+    /// each of the plan's steps below 10° (with a known FOV below 10°, on each covering tier). A
+    /// solve is recorded as `extraction_retried`; a failure keeps the original outcome and adds
+    /// its attempts. Returns the extractions it made.
+    fn solve_cores(
+        &self,
+        frame: &Frame,
+        base: &crate::SolveOptions,
+        steps: &[(usize, Option<FovPreset>)],
+        t_total: Instant,
+        tally: &mut Tally,
+    ) -> Result<usize> {
+        let (w, h) = (frame.width, frame.height);
+        let known = known_fov(base, w);
+        let fov_of = |p: &Option<FovPreset>| p.map(|p| p.fov_deg).or(known);
+        let narrow: Vec<(usize, Option<FovPreset>)> = steps
+            .iter()
+            .filter(|(_, p)| fov_of(p).is_some_and(|f| crate::cores::wanted(base, f)))
+            .copied()
+            .collect();
+        if narrow.is_empty() {
+            return Ok(0);
+        }
+        let extractions = crate::cores::search(frame, base, &self.rayon, |cores| {
+            for (ti, p) in &narrow {
+                let tier = &self.tiers[*ti];
+                let mut o = base.clone();
+                if let Some(p) = p {
+                    o.fov_estimate_deg = p.fov_deg;
+                    o.fov_max_error_deg = Some(p.max_error_deg);
+                }
+                let out = tier.solver.solve_from_cores(cores, &o, w, h, t_total)?;
+                if tally.record_fallback(&tier.info, o.fov_estimate_deg, out) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        tally.bring_failure_up_to_date(t_total);
+        Ok(extractions)
     }
 
     /// The sky-mask fallback of `solve_auto`, on the frame with its lit foreground painted over
@@ -773,6 +833,20 @@ fn known_fov(base: &crate::SolveOptions, width: u32) -> Option<f32> {
     base.attitude_hint.map(|_| base.fov_estimate_deg)
 }
 
+/// The caller's own FOV (`SolveOptions::strict_fov`): `fov_estimate_deg` within
+/// `fov_max_error_deg`, or within 12% (at least 0.3°) when that is unset. None with a camera or
+/// tracking, which make the FOV known themselves (`known_fov`).
+fn stated_fov(base: &crate::SolveOptions) -> Option<FovPreset> {
+    if !base.strict_fov || base.camera.is_some() || base.attitude_hint.is_some() {
+        return None;
+    }
+    let fov_deg = base.fov_estimate_deg;
+    Some(FovPreset {
+        fov_deg,
+        max_error_deg: base.fov_max_error_deg.unwrap_or((fov_deg * 0.12).max(0.3)),
+    })
+}
+
 /// Does the tier range (with tolerance) cover this FOV? Same tolerance as the clamp in
 /// `solve_with_fov_presets` ([0.8×min, 1.25×max]): adjacent tiers meet without a gap.
 pub(crate) fn covers(span: (f32, f32), fov: f32) -> bool {
@@ -797,6 +871,21 @@ fn nearest(spans: &[(f32, f32)], fov: f32) -> usize {
     (0..spans.len())
         .min_by(|&a, &b| fitness(spans[a], fov).total_cmp(&fitness(spans[b], fov)))
         .unwrap_or(0)
+}
+
+/// The plan of the caller's own FOV (`stated_fov`): that rung on every tier whose range, with
+/// `covers`' tolerance, overlaps `fov ± max_error`, closest-centred first. Nothing else: no
+/// ladder, no sweep. When no tier overlaps it the nearest one tries, as for a known FOV.
+fn stated_plan(spans: &[(f32, f32)], p: FovPreset) -> Vec<(usize, FovPreset)> {
+    let (lo, hi) = (p.fov_deg - p.max_error_deg, p.fov_deg + p.max_error_deg);
+    let mut tiers: Vec<usize> = (0..spans.len())
+        .filter(|&i| hi >= spans[i].0 * 0.8 && lo <= spans[i].1 * 1.25)
+        .collect();
+    tiers.sort_by(|&a, &b| fitness(spans[a], p.fov_deg).total_cmp(&fitness(spans[b], p.fov_deg)));
+    if tiers.is_empty() && !spans.is_empty() {
+        tiers.push(nearest(spans, p.fov_deg));
+    }
+    tiers.into_iter().map(|i| (i, p)).collect()
 }
 
 /// Routing plan `(database index, rung)` in the order tried:
@@ -1019,6 +1108,36 @@ mod tests {
             crate::skymask::probe::BUDGET.get(),
             Some(crate::skymask::probe::budget(&want.unwrap()))
         );
+    }
+
+    /// The caller's own FOV goes to the tiers its tolerance reaches, closest-centred first, and
+    /// to no other: no ladder and no sweep. One no tier reaches goes to the nearest tier once.
+    #[test]
+    fn a_stated_fov_goes_to_the_tiers_it_reaches_and_no_further() {
+        let spans = [(10.0, 80.0), (5.0, 10.0), (2.5, 5.0), (1.0, 2.5)];
+        let rung = |fov_deg, max_error_deg| FovPreset {
+            fov_deg,
+            max_error_deg,
+        };
+        let tiers = |p: FovPreset| -> Vec<usize> {
+            let steps = stated_plan(&spans, p);
+            assert!(
+                steps.iter().all(|(_, q)| crate::solver::same_rung(q, &p)),
+                "{steps:?}"
+            );
+            steps.iter().map(|(i, _)| *i).collect()
+        };
+        // 2.07° ± 0.25°: the two narrow tiers cover it, the 1–2.5° one nearer its centre
+        assert_eq!(tiers(rung(2.07, 0.25)), [3, 2]);
+        // 30° ± 3.6°: the wide tier alone
+        assert_eq!(tiers(rung(30.0, 3.6)), [0]);
+        // A tolerance as wide as a range, 0.5–5°: every tier it overlaps (the 5–10° one from 4°)
+        assert_eq!(tiers(rung(2.75, 2.25)), [2, 3, 1]);
+        // 1.7° ± 0.3° ends at 2.0°, where the 2.5–5° tier's tolerance starts
+        assert_eq!(tiers(rung(1.7, 0.3)), [3, 2]);
+        // Below every tier (0.3°), above every tier (130°): the nearest one
+        assert_eq!(tiers(rung(0.3, 0.04)), [3]);
+        assert_eq!(tiers(rung(130.0, 5.0)), [0]);
     }
 
     /// With a single tier the plan equals the single-database ladder (clamped, plus a range sweep).

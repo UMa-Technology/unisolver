@@ -123,7 +123,11 @@ impl PointingHint {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SolveOptions {
+    /// The frame's FOV along its width, degrees. A single solve searches at it; a ladder
+    /// replaces it rung by rung.
     pub fov_estimate_deg: f32,
+    /// How far the FOV may be from `fov_estimate_deg`, degrees; None accepts any. A ladder
+    /// replaces it rung by rung.
     pub fov_max_error_deg: Option<f32>,
     pub camera: Option<CameraParams>,
     /// [w,x,y,z]; Some(_) switches to tracking mode
@@ -139,6 +143,12 @@ pub struct SolveOptions {
     /// (in a pool, one per covering tier), capped at 480 000 patterns and by `timeout_ms`; on a
     /// ladder its short search over up to three rungs, each pass (and its retry) capped by
     /// `timeout_ms`.
+    ///
+    /// The same switch governs the star-cores fallback, the last step of a failed blind solve
+    /// of a field below 10°: up to six more extractions at rising thresholds (σ45 to σ1440),
+    /// each followed by one short attempt (20 pattern stars) on the FOV, on each rung below 10°
+    /// or, in a pool, on each narrow step of the plan. It answers stacked and stretched deep-sky
+    /// frames, whose nebulosity and star halos pass the profiles' thresholds.
     pub retry_alternate_profile: bool,
     /// Ladders only: after the staged search fails, search every rung again with every
     /// centroid and the full timeout (the exhaustive search). Off by default, so frames
@@ -215,6 +225,14 @@ pub struct SolveOptions {
     /// tiers failed, also capped by `timeout_ms`; 0 never runs it after them. Default 2000.
     #[serde(default = "default_narrow_fallback_ms")]
     pub narrow_fallback_ms: u64,
+    /// A pool's automatic solve (`SolverPool::solve_auto`) only: `fov_estimate_deg` is the
+    /// frame's FOV, within `fov_max_error_deg` (12% of it and at least 0.3° when unset), and the
+    /// whole plan: that one rung on the tiers it reaches, with no header hint, no ladder and no
+    /// sweep of the other tiers. A frame of another FOV fails. A wide tolerance states a range
+    /// (2.75 with 2.25 is 0.5–5°). Unused with a calibrated camera or tracking, which make the
+    /// FOV known themselves. Off by default: a pool then uses neither field.
+    #[serde(default)]
+    pub strict_fov: bool,
 }
 
 /// The refinements a solve runs after it succeeds
@@ -267,6 +285,7 @@ impl SolveOptions {
             pointing_hint: None,
             narrow_blind: false,
             narrow_fallback_ms: default_narrow_fallback_ms(),
+            strict_fov: false,
         }
     }
 }
@@ -425,7 +444,68 @@ impl Solver {
         if matches!(out.status, SolveStatus::Ok) {
             return Ok(out);
         }
-        self.solve_masked(frame, opts, out, t_total)
+        let out = self.solve_masked(frame, opts, out, t_total)?;
+        if matches!(out.status, SolveStatus::Ok) {
+            return Ok(out);
+        }
+        self.solve_cores(frame, opts, out, t_total)
+    }
+
+    /// The star-cores fallback (`cores`) of a single solve that failed with `failed`: when
+    /// `opts` wants it at its FOV (the camera's, when one is given), one attempt per threshold.
+    /// That solve when one solves; otherwise `failed`, its total time brought up to date.
+    fn solve_cores(
+        &self,
+        frame: &Frame,
+        opts: &SolveOptions,
+        mut failed: SolveOutcome,
+        t_total: Instant,
+    ) -> Result<SolveOutcome> {
+        let fov = match &opts.camera {
+            Some(c) => c.horizontal_fov_deg(frame.width) as f32,
+            None => opts.fov_estimate_deg,
+        };
+        if !crate::cores::wanted(opts, fov) {
+            return Ok(failed);
+        }
+        let mut solved = None;
+        crate::cores::search(frame, opts, &self.pool, |cores| {
+            let out = self.solve_from_cores(cores, opts, frame.width, frame.height, t_total)?;
+            let ok = matches!(out.status, SolveStatus::Ok);
+            if ok {
+                solved = Some(out);
+            }
+            Ok(ok)
+        })?;
+        Ok(match solved {
+            Some(mut out) => {
+                out.observation_unix_ms = opts.observation_unix_ms;
+                out
+            }
+            None => {
+                failed.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+                failed
+            }
+        })
+    }
+
+    /// One attempt from a star-cores extraction (`cores`) at `o`'s FOV: patterns from its
+    /// [`crate::cores::PATTERN_STARS`] brightest, matched at the fallback's tolerance. A solve
+    /// is marked `extraction_retried`.
+    pub(crate) fn solve_from_cores(
+        &self,
+        cores: &Extraction,
+        o: &SolveOptions,
+        w: u32,
+        h: u32,
+        t_total: Instant,
+    ) -> Result<SolveOutcome> {
+        let mut cfg = build_solve_config_with(o, w, h, crate::cores::PATTERN_STARS)?;
+        cfg.match_max_error = Some(crate::cores::MATCH_MAX_ERROR);
+        let (mut out, _) =
+            self.solve_picked(cores, o, &cfg, w, h, t_total, Refine::from_opts(o))?;
+        out.extraction_retried = matches!(out.status, SolveStatus::Ok);
+        Ok(out)
     }
 
     /// The sky-mask fallback (`SolveOptions::sky_mask`) of a single solve that failed with
@@ -906,6 +986,12 @@ impl Solver {
         {
             self.solve_masked_ladder(frame, base, &presets, t_total, &mut attempts, &mut last)?;
         }
+        if !last
+            .as_ref()
+            .is_some_and(|o| matches!(o.status, SolveStatus::Ok))
+        {
+            self.solve_cores_ladder(frame, base, &presets, t_total, &mut attempts, &mut last)?;
+        }
         let mut out = last.expect("presets non-empty");
         out.observation_unix_ms = base.observation_unix_ms;
         Ok((out, attempts))
@@ -1002,6 +1088,58 @@ impl Solver {
             }
             None => false,
         };
+        if !solved {
+            if let Some(o) = last.as_mut() {
+                o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+            }
+        }
+        Ok(())
+    }
+
+    /// The star-cores fallback (`cores`) of a ladder whose every step failed: at each threshold,
+    /// one attempt on each of its rungs below 10°, in their order. Its attempts are added to
+    /// `attempts`, and a solve replaces `last`; otherwise `last` keeps the ladder's failure, its
+    /// total time brought up to date.
+    fn solve_cores_ladder(
+        &self,
+        frame: &Frame,
+        base: &SolveOptions,
+        presets: &[FovPreset],
+        t_total: Instant,
+        attempts: &mut Vec<FovAttempt>,
+        last: &mut Option<SolveOutcome>,
+    ) -> Result<()> {
+        let narrow: Vec<FovPreset> = presets
+            .iter()
+            .filter(|p| p.fov_deg < crate::spread::MIN_FOV_DEG)
+            .copied()
+            .collect();
+        if !narrow
+            .first()
+            .is_some_and(|p| crate::cores::wanted(base, p.fov_deg))
+        {
+            return Ok(());
+        }
+        let mut solved = false;
+        crate::cores::search(frame, base, &self.pool, |cores| {
+            for p in &narrow {
+                let mut o = base.clone();
+                o.fov_estimate_deg = p.fov_deg;
+                o.fov_max_error_deg = Some(p.max_error_deg);
+                let out = self.solve_from_cores(cores, &o, frame.width, frame.height, t_total)?;
+                attempts.push(FovAttempt {
+                    fov_deg: p.fov_deg,
+                    status: out.status,
+                    solve_ms: out.timing.solve_ms,
+                });
+                if matches!(out.status, SolveStatus::Ok) {
+                    *last = Some(out);
+                    solved = true;
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
         if !solved {
             if let Some(o) = last.as_mut() {
                 o.timing.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;

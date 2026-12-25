@@ -88,7 +88,8 @@ ladder.
 - **Known FOV (fixed optics): skip the ladder**. Pass `fovEstimateDeg` and a tight
   `fovMaxErrorDeg` (for example 1.5° with 0.25°). The difference is an order of
   magnitude: 35 ms with a known FOV versus 425 ms walking a ladder on the same narrow-field
-  camera.
+  camera. A pool takes the same two fields with `strictFov: true` and keeps to the tiers
+  covering that FOV (§1.6).
 - **Ladders search in stages**: the likeliest rung first with the brightest 28 centroids,
   the next rungs with the brightest 24, a short all-centroid probe of the first rung, then
   the remaining rungs. A frame without stars fails in under two seconds instead of 10–16,
@@ -109,6 +110,13 @@ ladder.
 - `ExtractionProfileDto`: the default `.phoneJpeg()` (σ10) suits compressed phone images;
   astro cameras and clean sensors want `.cleanSensor()` (σ5); for files of any origin use
   `.auto()` (σ10 first, the other profile on failure).
+- **Stacked, stretched deep-sky frames** (blind solves below 10°): nebulosity and the halos of
+  bright stars pass both profiles' thresholds, so the brightest detections are not stars or sit
+  pixels off them. When everything else has failed, the frame is extracted again at rising
+  thresholds (σ45, doubling up to σ1440) and each list gets one short attempt on every narrow
+  step, from what is left: the stars' cores. `retryAlternateProfile: false` turns it off
+  together with the profile retry; tracking and a custom extraction never take it. A solve
+  from it sets `extractionRetried`.
 
 **Camera frames**:
 
@@ -463,10 +471,21 @@ Routing (no configuration needed; the same rules as the single-database ladder):
   solve without EXIF too, after the main-camera rungs have failed.
 - With a calibrated camera (`base.camera`) or a tracking hint the FOV is known: **no
   ladder**, only tiers covering it.
+- **`strictFov`: your FOV and nothing else** (a telescope's optics, a fixed lens). With
+  `strictFov: true`, `fovEstimateDeg` within `fovMaxErrorDeg` (12% of it, at least 0.3°,
+  when null) is the whole plan: that one rung on the tiers its tolerance reaches, searched
+  in stages like a ladder's first rung. Header hints, the ladder and the other tiers' sweeps
+  are left out, so the solve ends, or reaches a fallback, after those tiers alone (pitfall
+  12 has the timings). A frame of another FOV fails: give a tolerance that covers what you
+  do not know, and solve again without `strictFov` when the frame may be anything. A wide
+  tolerance states a range: 2.75 with 2.25 is 0.5–5°, for crops of a telescope's frames.
+  The option is off by default, and a pool then uses neither field, so calls written before
+  it solve as they did.
 - Extraction runs once and is reused across tiers (`res.extractCount`): a 26 Mpx frame
   takes seconds to extract, and re-extracting per rung would be an order of magnitude slower.
-  The count includes the retry with the other extraction profile and, for a wide frame that
-  fails everywhere, the extraction of its sky-masked copy.
+  The count includes the retry with the other extraction profile and, for a frame that fails
+  everywhere, the extraction of its sky-masked copy (fields of 10° or wider) or the up to six
+  extractions of the star-cores fallback (narrower fields).
 - Desktop builds can also register a narrow-field package (`pool.registerNarrow`, found by
   `openDir` too). It only takes frames whose known FOV is narrower than about 3°, before the
   tetra3 tiers when none covers the FOV and after them otherwise; frames of unknown FOV never
@@ -640,7 +659,7 @@ For native mobile apps (Flutter apps use the plugin instead):
 | `unisolver_pool_register_narrow(pool, index_path, stars_path, &err)` | Register the narrow-field package (desktop builds) → tier JSON with `"kind":"narrow"` |
 | `unisolver_pool_tiers_json(pool, &err)` | Registered tiers plus files skipped at open |
 | `unisolver_pool_solve_image_json(pool, path, &err)` | Solve **without naming a tier**; the JSON adds `db` |
-| `unisolver_pool_solve_image_json_opts(pool, path, opts, &err)` | The same with options (a known FOV tries only tiers covering it) |
+| `unisolver_pool_solve_image_json_opts(pool, path, opts, &err)` | The same with options (`fov_deg` goes first; with `strict_fov` only the tiers covering it are tried) |
 | `unisolver_pool_solve_frame_json_opts(pool, px, len, w, h, kind, stride, opts, &err)` | Direct frame input with pool routing |
 | `unisolver_pool_close(pool)` | Release a pool |
 | `unisolver_satellites_json(tle, unix_ms, lat, lon, alt, &err)` | TLE + SGP4 → topocentric positions (JSON array) |
@@ -746,6 +765,13 @@ aberration, which makes the solution the camera's physical pointing, up to 20″
 frame the annotation uses: leave it unset when annotating or syncing a mount.
 `attitude_hint_wxyz` without `fov_deg` or `camera` is an **error**: tracking needs the
 scale, and silently falling back to a blind solve would hide that tracking is not working.
+
+Pool solves also take `strict_fov` (default false) next to `fov_deg`. Without it a pool tries
+`fov_deg` first and every tier it has not reached still sweeps its own range, so a frame of
+another FOV is found, seconds later. With it the pool tries that FOV on the tiers covering it
+and nothing else: such a frame fails, and one that needs a fallback reaches it after those
+tiers alone (§1.6, §5 item 12). A wide `fov_max_error_deg` states a range. `strict_fov`
+without `fov_deg` or `camera` is an error.
 
 Pools with the narrow-field engine (desktop builds) also take `pointing_hint`
 (`{"ra_deg", "dec_deg", "radius_deg"}`, the radius optional), `narrow_blind` and
@@ -994,6 +1020,20 @@ and `stellarium` when you ship the names pack. The example app lists them all un
     When a blind solve of a field 10° or wider fails, the engine now masks such a foreground and
     solves the frame again before giving up (`SolveOptions::sky_mask`, default on). If that does
     not help either, point higher, or frame more sky.
+12. **Stacked deep-sky frames solve last**: a smart telescope's stacked, stretched preview
+    fails the regular search (nebulosity and star halos, §1.3) and solves from the star-cores
+    fallback only after every other step of the plan has failed. Measured on a desktop with
+    four tiers: 4.3 s (median) without a FOV, of which the fallback itself is 0.1 s (at most
+    0.8 s). A FOV hint does not shorten it, as the hint only puts its rungs first and the
+    fallback still comes after the whole plan. **`strictFov` does** (§1.6): the plan is then
+    the tiers covering your FOV alone, and the same 58 frames solve in 0.17 s (median; at
+    most 0.5 s) with the FOV given 5% off, or in 0.28 s (at most 0.9 s) when all you state is
+    a range of 0.5–5°; the frames the regular search solves take 73 ms instead of 2.3 s. A
+    frame that does not have the stated FOV fails in about 0.4 s. With the narrow-field
+    package registered (desktop builds), the engine's own fallback step still runs before
+    the star cores and takes its whole `narrowFallbackMs` (2 s by default) on a frame it
+    cannot solve, 2.2 s in all on the previews: pass `narrowFallbackMs: 0` with stacked
+    previews (0.19 s).
 
 ## 6. Versions and compatibility
 

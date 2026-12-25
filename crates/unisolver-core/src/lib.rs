@@ -10,6 +10,7 @@ pub mod camera;
 mod center;
 pub mod constellations;
 pub mod coords;
+mod cores;
 pub mod dso;
 pub mod ephemeris;
 pub mod error;

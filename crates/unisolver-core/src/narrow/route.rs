@@ -11,7 +11,8 @@
 //! - Never for tracking (an attitude hint), wider FOVs, or FOVs below the index's floor.
 //!
 //! A FOV is known from a calibrated camera or an informed first rung (a header or focal-length
-//! hint, or the caller's own FOV); the tetra3 plan itself treats the latter as a hint only.
+//! hint, or the caller's own FOV); the tetra3 plan itself treats the latter as a hint only,
+//! unless `SolveOptions::strict_fov` makes the caller's FOV its whole plan.
 use super::{NarrowInfo, NarrowMode};
 use crate::{FovPreset, SolveOptions};
 

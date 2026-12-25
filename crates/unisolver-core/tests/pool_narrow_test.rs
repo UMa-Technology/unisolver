@@ -485,6 +485,36 @@ fn a_known_fov_no_tetra3_tier_covers_goes_to_the_engine_first() {
     }
 }
 
+/// The caller's own FOV (`strict_fov`) is known to the engine as a hinted rung is, and it is all
+/// the tetra3 tiers get: on a frame nobody holds, the engine first, then the nearest tier at
+/// that FOV
+#[test]
+fn a_stated_fov_reaches_the_engine_and_leaves_out_the_sweeps() {
+    let mut o = base();
+    o.fov_estimate_deg = 2.0;
+    o.fov_max_error_deg = Some(0.3);
+    o.strict_fov = true;
+    let ladder = aspect_ladder(W, H);
+    let r = full_pool().solve_auto(&patch_frame(), &o, &ladder).unwrap();
+    assert_eq!(r.outcome.status, SolveStatus::Ok, "{:?}", r.attempts);
+    assert_eq!(kinds(&r), [TierKind::Narrow]);
+    assert_eq!(r.attempts[0].fov_deg, 2.0);
+
+    let elsewhere = patch_sky((250.0, 60.0), 3.0, 60.0, 77);
+    let f = narrow_frame(&elsewhere, 250.0, 60.0, 2.0);
+    let r = full_pool().solve_auto(&f, &o, &ladder).unwrap();
+    assert_ne!(r.outcome.status, SolveStatus::Ok, "{:?}", r.attempts);
+    assert_eq!(kinds(&r)[0], TierKind::Narrow);
+    assert!(
+        r.attempts.len() > 1
+            && r.attempts[1..]
+                .iter()
+                .all(|a| a.db == MID && a.fov_deg == 2.0),
+        "{:?}",
+        r.attempts
+    );
+}
+
 #[test]
 fn tracking_and_wide_fovs_never_reach_the_engine() {
     let p = full_pool();

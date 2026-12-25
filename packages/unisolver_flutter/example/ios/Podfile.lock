@@ -1,6 +1,6 @@
 PODS:
   - Flutter (1.0.0)
-  - unisolver_flutter (0.7.5):
+  - unisolver_flutter (0.7.6):
     - Flutter
 
 DEPENDENCIES:
@@ -15,8 +15,8 @@ EXTERNAL SOURCES:
 
 SPEC CHECKSUMS:
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
-  unisolver_flutter: a71802d0c5f9b5ab9cca9b78cca949093d66e26f
+  unisolver_flutter: 938886106d7ab07e6e05229252af4b01918c225f
 
 PODFILE CHECKSUM: 3ba3a73b1b12adcf321a227a745625fe0888cc82
 
-COCOAPODS: 1.17.0
+COCOAPODS: 1.16.2

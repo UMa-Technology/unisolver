@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2026-12-26 — v0.7.7
+
 1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up
    to twelve narrow steps) ran one after another and were most of what the fallback added to a
    frame that fails. They now share the engine's thread pool (up to four threads), and the first

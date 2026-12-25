@@ -604,19 +604,21 @@ impl SolverPool {
             return Ok(0);
         }
         let extractions = crate::cores::search(frame, base, &self.rayon, |cores| {
-            for (ti, p) in &narrow {
-                let tier = &self.tiers[*ti];
+            let outcomes = crate::cores::attempt_all(&narrow, &self.rayon, |(ti, p)| {
                 let mut o = base.clone();
                 if let Some(p) = p {
                     o.fov_estimate_deg = p.fov_deg;
                     o.fov_max_error_deg = Some(p.max_error_deg);
                 }
-                let out = tier.solver.solve_from_cores(cores, &o, w, h, t_total)?;
-                if tally.record_fallback(&tier.info, o.fov_estimate_deg, out) {
-                    return Ok(true);
-                }
+                let solver = &self.tiers[*ti].solver;
+                solver.solve_from_cores(cores, &o, w, h, t_total)
+            })?;
+            let mut solved = false;
+            for ((ti, p), out) in narrow.iter().zip(outcomes) {
+                let fov = p.map_or(base.fov_estimate_deg, |p| p.fov_deg);
+                solved |= tally.record_fallback(&self.tiers[*ti].info, fov, out);
             }
-            Ok(false)
+            Ok(solved)
         })?;
         tally.bring_failure_up_to_date(t_total);
         Ok(extractions)

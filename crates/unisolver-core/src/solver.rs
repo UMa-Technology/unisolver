@@ -1122,11 +1122,13 @@ impl Solver {
         }
         let mut solved = false;
         crate::cores::search(frame, base, &self.pool, |cores| {
-            for p in &narrow {
+            let outcomes = crate::cores::attempt_all(&narrow, &self.pool, |p| {
                 let mut o = base.clone();
                 o.fov_estimate_deg = p.fov_deg;
                 o.fov_max_error_deg = Some(p.max_error_deg);
-                let out = self.solve_from_cores(cores, &o, frame.width, frame.height, t_total)?;
+                self.solve_from_cores(cores, &o, frame.width, frame.height, t_total)
+            })?;
+            for (p, out) in narrow.iter().zip(outcomes) {
                 attempts.push(FovAttempt {
                     fov_deg: p.fov_deg,
                     status: out.status,
@@ -1135,10 +1137,9 @@ impl Solver {
                 if matches!(out.status, SolveStatus::Ok) {
                     *last = Some(out);
                     solved = true;
-                    return Ok(true);
                 }
             }
-            Ok(false)
+            Ok(solved)
         })?;
         if !solved {
             if let Some(o) = last.as_mut() {

@@ -19,7 +19,10 @@
 //! `SolveOptions::retry_alternate_profile` switches it off together with the profile retry.
 use crate::error::Result;
 use crate::frame::Frame;
+use crate::outcome::{SolveOutcome, SolveStatus};
 use crate::solver::{extract_frame, Extraction, ExtractionOptions, SolveOptions};
+use rayon::prelude::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The thresholds tried, in order. Doubling does not step over a frame's band, and the last
 /// one is above the saturated cores of a denoised 8-bit frame.
@@ -76,9 +79,52 @@ pub(crate) fn search(
     Ok(extractions)
 }
 
+/// One threshold's attempts, `attempt` on each of `steps`, spread over the threads of
+/// `rayon_pool`: they share the extraction and nothing else, and one after another they are
+/// nearly all of the time the fallback adds to a frame that fails. Returns what trying them in
+/// order returns, the outcomes up to and including the first that solved: a solve cancels only
+/// the steps after it, so which step wins does not depend on the threads.
+pub(crate) fn attempt_all<S: Sync>(
+    steps: &[S],
+    rayon_pool: &rayon::ThreadPool,
+    attempt: impl Fn(&S) -> Result<SolveOutcome> + Sync,
+) -> Result<Vec<SolveOutcome>> {
+    let solved = |o: &SolveOutcome| matches!(o.status, SolveStatus::Ok);
+    let first_solved = AtomicUsize::new(usize::MAX);
+    let tried: Vec<Option<Result<SolveOutcome>>> = rayon_pool.install(|| {
+        steps
+            .par_iter()
+            .enumerate()
+            .with_max_len(1)
+            .map(|(i, step)| {
+                if i > first_solved.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let out = attempt(step);
+                if out.as_ref().is_ok_and(solved) {
+                    first_solved.fetch_min(i, Ordering::Relaxed);
+                }
+                Some(out)
+            })
+            .collect()
+    });
+    let mut outcomes = Vec::with_capacity(steps.len());
+    // Only steps after a solve are missing, and the loop ends at the first solve
+    for out in tried.into_iter().flatten() {
+        let out = out?;
+        let done = solved(&out);
+        outcomes.push(out);
+        if done {
+            break;
+        }
+    }
+    Ok(outcomes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outcome::Timing;
     use crate::solver::ExtractionProfile;
 
     #[test]
@@ -109,5 +155,56 @@ mod tests {
         let mut off = o;
         off.retry_alternate_profile = false;
         assert!(!wanted(&off, 2.0));
+    }
+
+    /// An outcome with nothing but its status, all `attempt_all` looks at
+    fn outcome(status: SolveStatus) -> SolveOutcome {
+        SolveOutcome {
+            status,
+            solution: None,
+            centroids: Vec::new(),
+            timing: Timing {
+                extract_ms: 0.0,
+                solve_ms: 0.0,
+                total_ms: 0.0,
+            },
+            extraction_retried: false,
+            median_elongation: None,
+            observation_unix_ms: None,
+            observer: None,
+            sky_masked: false,
+        }
+    }
+
+    /// The step that wins is the first in order, not the first to finish: step 5 solves at once,
+    /// step 2 a while later, and the outcomes end at step 2 all the same
+    #[test]
+    fn the_first_step_that_solves_wins_whatever_finishes_first() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let steps: Vec<usize> = (0..12).collect();
+        for _ in 0..20 {
+            let outs = attempt_all(&steps, &pool, |&i| {
+                if i == 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Ok(outcome(if i == 2 || i == 5 {
+                    SolveStatus::Ok
+                } else {
+                    SolveStatus::NoMatch
+                }))
+            })
+            .unwrap();
+            let statuses: Vec<_> = outs.iter().map(|o| o.status).collect();
+            assert_eq!(
+                statuses,
+                [SolveStatus::NoMatch, SolveStatus::NoMatch, SolveStatus::Ok]
+            );
+        }
+        // None solves: every step was tried
+        let outs = attempt_all(&steps, &pool, |_| Ok(outcome(SolveStatus::TooFew))).unwrap();
+        assert_eq!(outs.len(), steps.len());
     }
 }

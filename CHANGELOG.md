@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up
+   to twelve narrow steps) ran one after another and were most of what the fallback added to a
+   frame that fails. They now share the engine's thread pool (up to four threads), and the first
+   step in order that solves wins, whichever finishes first. On the 99 local frames that reach
+   the fallback, outcomes, attempts and solutions are those of v0.7.6. Six frames measured
+   again: a phone photo, a stack and a preview of 1–12 Mpx that fail pay 0.2–0.4 s instead of
+   0.7–1.1 s, and 24 Mpx phone photos 0.6 s instead of 1.2 s, now mostly their six extractions.
+
 ## 2026-12-25 — v0.7.6
 
 1. **Stacked, stretched deep-sky frames solve from their stars' cores.** A smart telescope's

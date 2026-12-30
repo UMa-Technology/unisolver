@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+1. **FITS frames load from image extensions, tile-compressed `.fz` files and every BITPIX.**
+   The FITS reader runs on fitsio-pure (pure Rust, Apache-2.0), so frames whose image sits in
+   an extension, RICE/GZIP/HCOMPRESS/PLIO tile-compressed frames (`fpack` output) and BITPIX
+   32, 64 and −64 now load where they were refused. Every frame that loaded before decodes to
+   the same pixels, bit for bit (a 6248×4176 16-bit frame takes 40 ms instead of 33). String
+   values holding a `/` are no longer cut there (`INSTRUME = 'CAM A/2'`,
+   `DATE-OBS = '13/03/95'`). A tile-compressed frame whose header claims more than 400 million
+   pixels, all planes counted, is refused before anything is decoded.
+
 ## 2026-12-26 — v0.7.7
 
 1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up

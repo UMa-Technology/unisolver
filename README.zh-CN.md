@@ -67,7 +67,7 @@ unisolver/
 |---|---|
 | `solver.rs` | 入口：`Solver`、`SolveOptions`、提取档位、FOV 梯子（`aspect_ladder` / `presets_with_hints` / `solve_with_fov_presets`），并按星库范围裁剪 |
 | `outcome.rs` | 结果：`SolveOutcome` / `SolvedGeometry` / `Wcs`（像素 ↔ 天球以 WCS 为准） |
-| `imageio/` | 按魔数分发格式：`fits.rs`（含 NAXIS3=3 彩色）、`xisf.rs`（zlib/lz4/zstd + shuffle）、`raster.rs`（PNG/JPEG/TIFF，含 16-bit） |
+| `imageio/` | 按魔数分发格式：`fits.rs`（基于 fitsio-pure：含图像扩展与 tile 压缩的 `.fz`，含 NAXIS3=3 彩色）、`xisf.rs`（zlib/lz4/zstd + shuffle）、`raster.rs`（PNG/JPEG/TIFF，含 16-bit） |
 | `annotate.rs` | 标注层：恒星、命名星、深空天体、太阳系、**卫星**，各层带可用性与原因 |
 | `pool.rs` | **多库路由**：`SolverPool` 注册多档星库，按 FOV 分派、跨档降级，提取只做一次 |
 | `narrow/` | **窄场引擎**（`narrow` feature，仅桌面构建）：池子何时把帧交给它（`route.rs`），经 `unisolver-starmatch` 的盲解与带指向解算，以及 unisolver 对每个解的自有核验（`verify.rs`） |

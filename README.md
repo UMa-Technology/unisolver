@@ -71,7 +71,7 @@ The **single source** of behaviour; the Flutter and C layers only marshal.
 |---|---|
 | `solver.rs` | Entry points: `Solver`, `SolveOptions`, extraction profiles, FOV ladders (`aspect_ladder` / `presets_with_hints` / `solve_with_fov_presets`) clamped to the database range |
 | `outcome.rs` | Results: `SolveOutcome` / `SolvedGeometry` / `Wcs` (the WCS is authoritative for pixel ↔ sky) |
-| `imageio/` | Format dispatch by magic bytes: `fits.rs` (including NAXIS3=3 colour), `xisf.rs` (zlib/lz4/zstd + shuffle), `raster.rs` (PNG/JPEG/TIFF, 16-bit included) |
+| `imageio/` | Format dispatch by magic bytes: `fits.rs` (on fitsio-pure: image extensions and tile-compressed `.fz` included, NAXIS3=3 colour), `xisf.rs` (zlib/lz4/zstd + shuffle), `raster.rs` (PNG/JPEG/TIFF, 16-bit included) |
 | `annotate.rs` | Annotation layers: stars, named stars, deep-sky objects, solar system, **satellites**, with availability and reasons per layer |
 | `pool.rs` | **Multi-tier routing**: `SolverPool` registers several databases, dispatches by FOV and falls back across tiers, extracting once |
 | `narrow/` | **Narrow-field engine** (feature `narrow`, desktop builds): when the pool hands it a frame (`route.rs`), blind and hinted solves through `unisolver-starmatch`, and unisolver's own check of each solution (`verify.rs`) |

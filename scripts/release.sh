@@ -23,6 +23,9 @@ if $PUSH; then
     || { echo "error: origin/main has commits main lacks; pull first" >&2; exit 2; }
 fi
 
+echo "==> commit messages"
+scripts/ci/check_commit_messages.sh origin/main..main
+
 echo "==> versions"
 cargo xtask release check "$TAG" || exit 2
 echo "==> gate"

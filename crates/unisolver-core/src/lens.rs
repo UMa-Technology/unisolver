@@ -137,7 +137,7 @@ fn residual(pairs: &[Pair], wcs: &Wcs) -> Option<f64> {
         let (px, py) = wcs.world_to_pixel(p.ra, p.dec)?;
         total += (p.x - px).hypot(p.y - py);
     }
-    (!pairs.is_empty()).then(|| total / pairs.len() as f64)
+    (!pairs.is_empty()).then_some(total / pairs.len() as f64)
 }
 
 /// A radial lens fitted to the pairs, with its mean leave-one-out residual and the standard
@@ -212,7 +212,7 @@ fn fit_radial(pairs: &[Pair], wcs: &Wcs, terms: usize, corner: f64) -> Option<Ra
     let a = beta[0];
     let k1 = beta[1] / a.powi(3);
     let k2 = beta.get(2).map_or(0.0, |c| c / a.powi(5));
-    (a.is_finite() && a > 0.0 && k1.is_finite() && k2.is_finite()).then(|| RadialFit {
+    (a.is_finite() && a > 0.0 && k1.is_finite() && k2.is_finite()).then_some(RadialFit {
         camera: CameraParams {
             focal_length_px: a,
             principal_point: (cx, cy),

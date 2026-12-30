@@ -26,6 +26,13 @@
 //! three to five times slower searched a third as far, and a frame the desktop solved at
 //! 85 000 patterns failed on the phone. Counted, every machine searches the same patterns and
 //! gets the same answer; the caller's timeout still caps every pass.
+//!
+//! [`fallback_schedule`] is the sky-mask fallback's short search: after a frame fails the full
+//! schedule, the foreground is masked and the frame is solved once more with only the first
+//! two stages. A masked re-solve must not add more than half of a failing frame's time, so the
+//! fallback stops where the frame is most likely to have been solved already: no deep probe.
+//! When the FOV is known, the fallback is one attempt with every centroid and the hinted
+//! probe's budget, 480 000 patterns ([`known_fov_fallback`]).
 
 /// Pattern stars for the first rung.
 pub(crate) const FIRST_RUNG_PATTERN_STARS: u32 = 28;
@@ -82,6 +89,40 @@ pub(crate) fn schedule(
         v.extend((0..rungs).map(|r| pass(r, u32::MAX, None)));
     }
     v
+}
+
+/// The sky-mask fallback's short search: the first stage (the likeliest rung with 28 pattern
+/// stars) and the two sweep rungs with 24. Nothing else: no deep probe, no thorough pass.
+/// A masked re-solve must not add more than half of a failing frame's time, and the deep
+/// probe alone overran that. Its passes are [`schedule`]'s first two stages and must change
+/// with them.
+pub(crate) fn fallback_schedule(rungs: usize, timeout_ms: Option<u64>) -> Vec<Pass> {
+    let pass = |rung, pattern_stars, max_patterns| Pass {
+        rung,
+        pattern_stars,
+        timeout_ms,
+        max_patterns,
+    };
+    if rungs == 0 {
+        return Vec::new();
+    }
+    let sweep = SWEEP_RUNGS.min(rungs);
+    let mut v = vec![pass(0, FIRST_RUNG_PATTERN_STARS, None)];
+    v.extend((1..sweep).map(|r| pass(r, SWEEP_PATTERN_STARS, None)));
+    v
+}
+
+/// The sky-mask fallback's one attempt when the FOV is known: every centroid, capped at
+/// [`HINTED_PROBE_PATTERNS`] patterns rather than the whole `timeout_ms`, which still caps it.
+/// A known FOV is an informed guess, so it gets the hinted probe's budget: at the deep probe's
+/// 120 000, none of the masked frames of a 39° wide camera that solve at 480 000 solved.
+pub(crate) fn known_fov_fallback(timeout_ms: Option<u64>) -> Pass {
+    Pass {
+        rung: 0,
+        pattern_stars: u32::MAX,
+        timeout_ms,
+        max_patterns: Some(HINTED_PROBE_PATTERNS),
+    }
 }
 
 /// Runs `passes` until one solves. `attempt(pass, first_visit)` performs one attempt,
@@ -197,5 +238,16 @@ mod tests {
             .all(|(i, (a, b))| i == 3 || a == b));
         // The caller's timeout still caps it
         assert_eq!(schedule(1, Some(250), false, true)[1].timeout_ms, Some(250));
+    }
+
+    #[test]
+    fn fallback_is_the_first_two_stages_only() {
+        let t = Some(4000);
+        assert_eq!(
+            fallback_schedule(5, t),
+            [p(0, 28, t, None), p(1, 24, t, None), p(2, 24, t, None)]
+        );
+        assert_eq!(fallback_schedule(1, t), [p(0, 28, t, None)]);
+        assert!(fallback_schedule(0, t).is_empty());
     }
 }

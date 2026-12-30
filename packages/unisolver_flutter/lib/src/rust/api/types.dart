@@ -1042,7 +1042,8 @@ class PoolOutcomeDto {
   /// Tier that solved it (null on failure). Annotate with this tier: narrow tiers are denser
   final String? db;
 
-  /// Extractions actually performed (evidence of reuse across tiers)
+  /// Extractions actually performed (evidence of reuse across tiers), the sky-mask
+  /// fallback's of the masked frame included
   final int extractCount;
 
   const PoolOutcomeDto({
@@ -1215,6 +1216,13 @@ class SolveOptionsDto {
   /// failed, ms (also capped by `timeoutMs`); 0 never runs it after them; null keeps 2000.
   final int? narrowFallbackMs;
 
+  /// Pools (`solveImageFileAuto`, `solveFrameAuto`) only: `fovEstimateDeg` is the frame's
+  /// FOV, within `fovMaxErrorDeg` (12% of it and at least 0.3° when null), and the pool tries
+  /// it on the tiers covering it and nothing else: no header hint, no ladder, no sweep. A
+  /// frame of another FOV fails. A wide tolerance states a range (2.75 with 2.25 is 0.5–5°).
+  /// Unused with a camera or a tracking hint. Off by default: a pool then uses neither field.
+  final bool strictFov;
+
   const SolveOptionsDto({
     required this.fovEstimateDeg,
     this.fovMaxErrorDeg,
@@ -1234,6 +1242,7 @@ class SolveOptionsDto {
     this.pointingHint,
     this.narrowBlind = false,
     this.narrowFallbackMs,
+    this.strictFov = false,
   });
 
   /// Defaults shared with core::SolveOptions::new (PhoneJpeg, built-in σ, 5 s timeout)
@@ -1261,7 +1270,8 @@ class SolveOptionsDto {
       refineScale.hashCode ^
       pointingHint.hashCode ^
       narrowBlind.hashCode ^
-      narrowFallbackMs.hashCode;
+      narrowFallbackMs.hashCode ^
+      strictFov.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1285,7 +1295,8 @@ class SolveOptionsDto {
           refineScale == other.refineScale &&
           pointingHint == other.pointingHint &&
           narrowBlind == other.narrowBlind &&
-          narrowFallbackMs == other.narrowFallbackMs;
+          narrowFallbackMs == other.narrowFallbackMs &&
+          strictFov == other.strictFov;
 }
 
 class SolveOutcomeDto {

@@ -454,17 +454,34 @@ mod tests {
             &unisolver_synth::RenderParams::default(),
             5,
         );
-        let frame = FrameDto {
+        let frame = || FrameDto {
             width: 1024,
             height: 768,
             row_stride_bytes: None,
             kind: PixelKindDto::LumaF32,
             bytes: img.iter().flat_map(|v| v.to_le_bytes()).collect(),
         };
-        let mut opts = SolveOptionsDto::defaults(20.0);
-        opts.profile = ExtractionProfileDto::CleanSensor;
-        opts.timeout_ms = Some(20_000);
-        let r = pool.solve_frame_auto(frame, opts).unwrap();
+        let options = |fov_estimate_deg, strict_fov| {
+            let mut opts = SolveOptionsDto::defaults(fov_estimate_deg);
+            opts.fov_max_error_deg = Some(fov_estimate_deg * 0.12);
+            opts.strict_fov = strict_fov;
+            opts.profile = ExtractionProfileDto::CleanSensor;
+            opts.timeout_ms = Some(20_000);
+            opts
+        };
+        // `strictFov`: the tier covering the FOV, at once; a wrong FOV fails there, without the
+        // sweep that finds the frame below
+        let r = pool.solve_frame_auto(frame(), options(10.0, true)).unwrap();
+        assert!(matches!(r.outcome.status, SolveStatusDto::Ok));
+        assert_eq!(r.attempts.len(), 1);
+        assert_eq!(r.db.as_deref(), Some("unisolver_8_15"));
+        let r = pool.solve_frame_auto(frame(), options(20.0, true)).unwrap();
+        assert!(!matches!(r.outcome.status, SolveStatusDto::Ok));
+        assert!(r.attempts.iter().all(|a| a.fov_deg == 20.0));
+
+        let r = pool
+            .solve_frame_auto(frame(), options(20.0, false))
+            .unwrap();
         assert!(
             matches!(r.outcome.status, SolveStatusDto::Ok),
             "attempts: {:?}",

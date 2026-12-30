@@ -10,6 +10,7 @@ pub mod camera;
 mod center;
 pub mod constellations;
 pub mod coords;
+mod cores;
 pub mod dso;
 pub mod ephemeris;
 pub mod error;
@@ -30,6 +31,7 @@ pub mod satellites;
 mod scale;
 mod search;
 pub mod sky;
+mod skymask;
 pub mod solver;
 mod spread;
 
@@ -62,5 +64,50 @@ pub use solver::{
 pub mod test_support {
     pub fn wxyz(q: &numeris::Quaternion<f32>) -> [f32; 4] {
         crate::quat::quat_to_wxyz(q)
+    }
+
+    /// Timings and verdict of the sky mask on one frame (tooling hook, not API)
+    #[derive(Clone, Copy, Debug)]
+    pub struct SkyMaskStats {
+        /// One extraction of the frame with the given profile
+        pub extract_ms: f32,
+        pub build_ms: f32,
+        pub fill_ms: f32,
+        /// Share of the blocks with a finite background that are sky, as the gate takes it
+        pub sky_fraction: f32,
+        pub applies: bool,
+    }
+
+    /// Times extraction, mask build and fill; fills whether or not the mask applies. The
+    /// extraction runs once untimed first, so its time is a warm one like the other two; build
+    /// and fill run in the same thread pool as the extraction, as the solvers run them.
+    pub fn sky_mask_stats(
+        frame: &crate::Frame,
+        profile: crate::ExtractionProfile,
+    ) -> crate::Result<SkyMaskStats> {
+        let pool = crate::solver::build_pool()?;
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
+        crate::solver::extract_frame(frame, &profile.resolve(), &pool)?;
+        let t = std::time::Instant::now();
+        crate::solver::extract_frame(frame, &profile.resolve(), &pool)?;
+        let extract_ms = ms(t);
+        let t = std::time::Instant::now();
+        let mask = pool.install(|| crate::skymask::build(frame))?;
+        let build_ms = ms(t);
+        let t = std::time::Instant::now();
+        pool.install(|| crate::skymask::fill(frame, &mask))?;
+        let fill_ms = ms(t);
+        Ok(SkyMaskStats {
+            extract_ms,
+            build_ms,
+            fill_ms,
+            sky_fraction: mask.sky_fraction(),
+            applies: mask.applies(),
+        })
+    }
+
+    /// The sky-masked copy of a frame, ignoring the applicability gate
+    pub fn sky_masked_frame(frame: &crate::Frame) -> crate::Result<crate::Frame> {
+        crate::skymask::fill(frame, &crate::skymask::build(frame)?)
     }
 }

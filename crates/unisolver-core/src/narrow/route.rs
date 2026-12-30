@@ -11,7 +11,8 @@
 //! - Never for tracking (an attitude hint), wider FOVs, or FOVs below the index's floor.
 //!
 //! A FOV is known from a calibrated camera or an informed first rung (a header or focal-length
-//! hint, or the caller's own FOV); the tetra3 plan itself treats the latter as a hint only.
+//! hint, or the caller's own FOV); the tetra3 plan itself treats the latter as a hint only,
+//! unless `SolveOptions::strict_fov` makes the caller's FOV its whole plan.
 use super::{NarrowInfo, NarrowMode};
 use crate::{FovPreset, SolveOptions};
 
@@ -59,7 +60,7 @@ fn known_fov(
         });
     }
     let first = ladder.first()?;
-    crate::solver::first_rung_informed(ladder, width, height).then(|| KnownFov {
+    crate::solver::first_rung_informed(ladder, width, height).then_some(KnownFov {
         fov_deg: first.fov_deg,
         tolerance: (first.max_error_deg / first.fov_deg) as f64,
     })

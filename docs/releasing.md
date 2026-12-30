@@ -12,6 +12,14 @@
 `main` and the `v*` tags from `scripts/sync-github.sh` and nothing else. Nothing is published to
 crates.io or pub.dev: depend on the repository by git URL and tag.
 
+**What reaches GitHub is public and stays.** Every commit message is one conventional line with
+no body and no trailers: no `Co-Authored-By`, no `Generated with …`, no tool or assistant
+attribution of any kind, whoever or whatever wrote the change. GitHub shows a co-author trailer
+as a second author, and a published one goes away only by rewriting `main` and moving the tag.
+`git config core.hooksPath .githooks` enforces it as you commit (once per clone);
+`scripts/release.sh` and `scripts/sync-github.sh` check the commits they are about to publish
+(`scripts/ci/check_commit_messages.sh`) and refuse to push otherwise.
+
 ```bash
 git remote add github git@github.com:UMa-Technology/unisolver.git   # once per clone
 ```
@@ -41,7 +49,8 @@ git checkout develop && git push origin develop
 - `scripts/release.sh vX.Y.Z [--no-push]` refuses to run off `main`, on a dirty tree, for an
   existing tag, or while `origin/main` has commits `main` lacks. It then runs
   `cargo xtask release check vX.Y.Z` (every manifest carries the version, the newest CHANGELOG
-  heading is the tag, nothing waits under Unreleased) and the full gate `scripts/ci/ci-local.sh`,
+  heading is the tag, nothing waits under Unreleased), checks the new commits' messages and runs
+  the full gate `scripts/ci/ci-local.sh`,
   creates the annotated tag and pushes `main` and the tag in one atomic push.
 - `cargo xtask release notes vX.Y.Z` prints the release's CHANGELOG section: the GitHub release
   notes.

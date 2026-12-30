@@ -3281,6 +3281,7 @@ impl SseDecode for crate::api::types::SolveOptionsDto {
             <Option<crate::api::types::PointingHintDto>>::sse_decode(deserializer);
         let mut var_narrowBlind = <bool>::sse_decode(deserializer);
         let mut var_narrowFallbackMs = <Option<u32>>::sse_decode(deserializer);
+        let mut var_strictFov = <bool>::sse_decode(deserializer);
         return crate::api::types::SolveOptionsDto {
             fov_estimate_deg: var_fovEstimateDeg,
             fov_max_error_deg: var_fovMaxErrorDeg,
@@ -3300,6 +3301,7 @@ impl SseDecode for crate::api::types::SolveOptionsDto {
             pointing_hint: var_pointingHint,
             narrow_blind: var_narrowBlind,
             narrow_fallback_ms: var_narrowFallbackMs,
+            strict_fov: var_strictFov,
         };
     }
 }
@@ -4765,6 +4767,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::types::SolveOptionsDto {
             self.pointing_hint.into_into_dart().into_dart(),
             self.narrow_blind.into_into_dart().into_dart(),
             self.narrow_fallback_ms.into_into_dart().into_dart(),
+            self.strict_fov.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -6152,6 +6155,7 @@ impl SseEncode for crate::api::types::SolveOptionsDto {
         <Option<crate::api::types::PointingHintDto>>::sse_encode(self.pointing_hint, serializer);
         <bool>::sse_encode(self.narrow_blind, serializer);
         <Option<u32>>::sse_encode(self.narrow_fallback_ms, serializer);
+        <bool>::sse_encode(self.strict_fov, serializer);
     }
 }
 

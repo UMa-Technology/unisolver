@@ -10,6 +10,105 @@
    values holding a `/` are no longer cut there (`INSTRUME = 'ZWO ASI2600MM Pro/2'`,
    `DATE-OBS = '13/03/95'`).
 
+## 2026-12-26 — v0.7.7
+
+1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up
+   to twelve narrow steps) ran one after another and were most of what the fallback added to a
+   frame that fails. They now share the engine's thread pool (up to four threads), and the first
+   step in order that solves wins, whichever finishes first. On the 99 local frames that reach
+   the fallback, outcomes, attempts and solutions are those of v0.7.6. Six frames measured
+   again: a phone photo, a stack and a preview of 1–12 Mpx that fail pay 0.2–0.4 s instead of
+   0.7–1.1 s, and 24 Mpx phone photos 0.6 s instead of 1.2 s, now mostly their six extractions.
+
+## 2026-12-25 — v0.7.6
+
+1. **Stacked, stretched deep-sky frames solve from their stars' cores.** A smart telescope's
+   previews and processed JPEGs carry light the extraction thresholds (σ10, σ5) were not set
+   for. Nebulosity passes them as blobs that swallow the stars lying on them and outweigh the
+   rest, and a bright star's halo swells its blob until it takes in its neighbours and moves
+   its centroid by pixels, so the brightest detections are not stars or sit off them. When
+   every other step has failed on a blind solve of a field below 10°, the frame is now
+   extracted again at rising thresholds (σ45, doubling up to σ1440, until a list solves or
+   fewer than five detections are left), and each list gets one short attempt (patterns from
+   its 20 brightest, at twice the databases' pattern tolerance) on the FOV, on each ladder
+   rung below 10° or, in a pool, on each narrow step of the plan. On 112 frames from a smart
+   telescope's gallery (stacked previews about 2° wide, 2–29 Mpx), 61 → 91 solve; 17 of the
+   rest hold no field to solve (the Sun, the Moon, landscapes, a stitched panorama, star
+   trails) and four are deep-sky frames (two of M42, one of IC 410, a mosaic). On 36 processed
+   previews of about 1.5 Mpx, crops of 0.7–3.9°, 3 → 31 solve; the rest are the Moon and four
+   crops.
+   Each of the 58 new solves lies within 0.5° of the target its frame is labelled with, and
+   each of the 64 frames that solved before solves at the same position through the same
+   attempts, in the same time. A frame the fallback solves has first failed every other step
+   (about 5 s on a desktop with four tiers and no FOV hint) and then takes a median of 0.1 s
+   more, at most 0.8 s. Frames that still fail pay a median of 33 ms (1%) more on the first
+   set, where those without stars stop after a threshold or two, and at most 0.8 s (15%); the
+   five of the second set, which run most of the thresholds on all twelve narrow steps, pay
+   0.5–1.4 s (10–27%). The fallback follows `SolveOptions::retry_alternate_profile` (default
+   on) and never runs for tracking or a custom extraction; a solve from it reports
+   `extraction_retried`, and a pool's `extract_count` counts its extractions (up to six). No
+   option or field is new: the C library, the Flutter plugin and solvecli take it as they
+   are.
+2. **`strict_fov`: a pool tries the caller's FOV and nothing else.** A new option, off by
+   default, for callers who know the frame's FOV (a telescope's optics, a fixed lens). With
+   it a pool's automatic solve takes `fov_estimate_deg` within `fov_max_error_deg` (12% of
+   it, at least 0.3°, when unset) as its whole plan: that one rung on the tiers its
+   tolerance reaches, searched in stages. Header hints, the aspect ladder and the other
+   tiers' sweeps are left out, so the solve ends, or reaches a fallback, after those tiers
+   alone. On the 148 frames of entry 1, with four tiers and the FOV given 5% off, all 122
+   that solve without the option solve with it, at centres within 2.5″: the 58 the
+   star-cores fallback solves in 0.17 s instead of 4.3 s (medians; at most 0.5 s), the 64
+   the regular search solves in 73 ms instead of 2.3 s. A wide tolerance states a range:
+   2.75 with 2.25 (0.5–5°) solves the 121 frames inside it, the fallback's in 0.28 s (at
+   most 0.9 s). A frame that does not have the stated FOV fails, in about 0.4 s: solve again
+   without the option when the frame may be anything. With the narrow-field package
+   registered, the engine's fallback step still comes before the star cores and takes its
+   `narrow_fallback_ms` (2 s) on a stacked frame it cannot solve (2.2 s in all on the
+   previews; 0.19 s with it set to 0).
+   Without the option nothing changes: a pool uses neither field (Rust, Dart), and the C
+   library's `fov_deg` and `solvecli --pool --fov` go first while every tier they have not
+   reached still sweeps its range. Six previews solved both ways with the build before and
+   after make the same attempts and reach the same centres. Dart:
+   `SolveOptionsDto.strictFov`, an optional constructor argument, so calls written before it
+   compile as they are. C: `"strict_fov": true` next to `fov_deg`; without `fov_deg` or
+   `camera` it is an error. solvecli: `--strict-fov`, `--fov-error`, `--narrow-fallback-ms`.
+   The C documentation said a pool given `fov_deg` tries only the tiers covering it; it
+   never did, and now says what happens.
+
+## 2026-12-20 — v0.7.5
+
+1. **Wide frames with a lit foreground solve from the sky that is left.** Trees, buildings or
+   walls lit by streetlights can outshine the stars and fill most of a frame with texture, so
+   too few of the detections come from the sky. When every other step has failed on a blind
+   solve of a field 10° or wider (the full-frame ladder, the alternate extraction profile, the
+   centre fallback and, in a pool, the narrow-field engine), the frame is cut into 16 px blocks.
+   Blocks whose background is rough against the image's own noise (about one grey level on
+   8-bit images) are treated as lit foreground and filled with the surrounding sky background
+   plus matching noise, and the frame is solved again with a short search: the first rung and
+   the next two, or, for a known FOV, one attempt capped at 480 000 patterns. On the 60 phone
+   frames of the regression set, 56 → 57 solve (the new one has a lit foreground over about
+   three quarters of the frame); on 22 new phone photos, 14 → 14; on the occluded frames of a
+   39° wide camera, 26 → 29 of 38. 16 frames with no stars (walls, empty frames) solve neither
+   before nor after. Every frame that solved before still solves at the same position (within
+   0.01°) and in the same time (median +0.1%). Failing frames that do not take the fallback pay
+   a median of 3 ms more; those that take it and still fail pay a median of 49% (at most 65%)
+   of their failure time more on the ladder path (failures of 1 s or more), and 40% (at most
+   41%) more in a pool given a FOV hint, which still runs a ladder (failures of 200 ms or
+   more). With the FOV known (a single database given the FOV), the wide camera's frames go
+   27 → 29 of 38, the regression set's new solve also solves given its 43°, and the failures of
+   200 ms or more that take the fallback pay a median of 46% (at most 75%) more (the two
+   shorter ones 15 and 99 ms more). The mask itself costs 1–15 ms: 1.4 ms on
+   a 2 Mpx frame, about 5 ms on 9–12 Mpx phone frames.
+   On a 4-core aarch64 board the wide camera's frames give the same solves; failing frames that
+   take the fallback pay a median of 46% (at most 55%) more on the ladder path and 77% (at most
+   114%) more with the FOV known, where the slower search first hits the timeout (about 4 s) and
+   the masked attempt then needs about 3 s more. On a phone (8 cores) the ladder path pays a
+   median of 39% (at most 73%) more, and frames that solved before take the same time.
+   `SolveOptions::sky_mask` (default on) turns it off and `SolveOutcome::sky_masked` marks a
+   solve that came from it (a pool's `extract_count` counts the masked frame's extraction);
+   solvecli has `--no-sky-mask` and adds ` sky-masked` to such solves. The C library and the
+   Flutter plugin keep the default and expose no new field.
+
 ## 2026-11-25 — v0.7.4
 
 1. **Wide meteor and security cameras solve, with a lens fitted over the whole frame.** A

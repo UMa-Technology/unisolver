@@ -182,6 +182,93 @@ fn fov_outside_every_tier_fails_cleanly() {
     assert_eq!(r.attempts.len(), 1, "{:?}", r.attempts);
 }
 
+/// `base()` with the FOV stated: `strict_fov` and the FOV it is strict about
+fn strict(fov_deg: f32, max_error_deg: Option<f32>) -> SolveOptions {
+    let mut o = base();
+    o.fov_estimate_deg = fov_deg;
+    o.fov_max_error_deg = max_error_deg;
+    o.strict_fov = true;
+    o
+}
+
+/// With `strict_fov` the caller's own FOV is the whole plan: the tiers covering it, that one
+/// rung. The ladder passed along is not used. The tolerance defaults to 12%.
+#[test]
+fn a_stated_fov_is_the_whole_plan() {
+    let p = pool();
+    let f = render_field(synth::narrow_test_db(), 250.0, -20.0, 10.0, 1024, 768);
+    for o in [strict(10.0, Some(1.2)), strict(10.6, None)] {
+        let r = p.solve_auto(&f, &o, &aspect_ladder(1024, 768)).unwrap();
+        assert!(
+            matches!(r.outcome.status, SolveStatus::Ok),
+            "{:?}",
+            r.attempts
+        );
+        assert_eq!(r.attempts.len(), 1, "{:?}", r.attempts);
+        assert_eq!(
+            (r.attempts[0].db.as_str(), r.attempts[0].fov_deg),
+            (NARROW, o.fov_estimate_deg)
+        );
+    }
+    let o = strict(10.0, Some(1.2));
+    let r = p.solve_auto(&f, &o, &aspect_ladder(1024, 768)).unwrap();
+    let g = r.outcome.solution.unwrap();
+    assert!((g.ra_deg - 250.0).abs() < 0.1 && (g.dec_deg + 20.0).abs() < 0.1);
+}
+
+/// A stated FOV the frame does not have fails on the tiers covering it and stops there: the
+/// same frame without it solves from the ladder and the narrow tier's sweep
+/// (`narrow_field_falls_through_to_the_narrow_tier`).
+#[test]
+fn a_wrong_stated_fov_fails_without_a_sweep() {
+    let p = pool();
+    let f = render_field(synth::narrow_test_db(), 250.0, -20.0, 10.0, 1024, 768);
+    let r = p
+        .solve_auto(&f, &strict(20.0, Some(2.4)), &aspect_ladder(1024, 768))
+        .unwrap();
+    assert!(!matches!(r.outcome.status, SolveStatus::Ok) && r.db.is_none());
+    // 17.6–22.4°: inside the wide tier, and the narrow one's tolerance reaches 18.75°
+    assert!(
+        r.attempts.iter().all(|a| a.fov_deg == 20.0),
+        "{:?}",
+        r.attempts
+    );
+    assert!(r.attempts.iter().any(|a| a.db == WIDE) && r.attempts.iter().any(|a| a.db == NARROW));
+}
+
+/// Without `strict_fov` a pool uses neither `fov_estimate_deg` nor `fov_max_error_deg`: the same
+/// attempts whatever they hold, and the frame is found by the ladder and the sweep
+#[test]
+fn an_estimate_and_its_tolerance_alone_change_nothing() {
+    let p = pool();
+    let f = render_field(synth::narrow_test_db(), 250.0, -20.0, 10.0, 1024, 768);
+    let ladder = aspect_ladder(1024, 768);
+    let route = |o: &SolveOptions| -> Vec<(String, f32, SolveStatus)> {
+        let r = p.solve_auto(&f, o, &ladder).unwrap();
+        assert_eq!(r.db.as_deref(), Some(NARROW), "{:?}", r.attempts);
+        r.attempts
+            .iter()
+            .map(|a| (a.db.clone(), a.fov_deg, a.status))
+            .collect()
+    };
+    let mut loose = strict(20.0, Some(2.4));
+    loose.strict_fov = false;
+    assert_eq!(route(&loose), route(&base()));
+}
+
+/// A calibrated camera still decides alone: `strict_fov` next to it changes nothing
+#[test]
+fn a_calibrated_camera_outranks_a_stated_fov() {
+    let p = pool();
+    let f = render_field(synth::narrow_test_db(), 200.0, -35.0, 10.0, 1024, 768);
+    let mut o = strict(20.0, Some(2.4));
+    o.camera = Some(CameraParams::from_horizontal_fov(10.0, 1024, 768).unwrap());
+    let r = p.solve_auto(&f, &o, &[]).unwrap();
+    assert!(matches!(r.outcome.status, SolveStatus::Ok));
+    assert_eq!(r.attempts.len(), 1, "{:?}", r.attempts);
+    assert_eq!(r.attempts[0].db, NARROW);
+}
+
 /// An empty pool gives a readable error rather than a handle that never solves.
 #[test]
 fn empty_pool_is_an_error_not_a_silent_no_op() {

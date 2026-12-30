@@ -133,7 +133,8 @@ pub struct SolveOutcome {
     pub centroids: Vec<CentroidOut>,
     pub timing: Timing,
     /// The extraction was retried with the other profile: on Ok the solution came
-    /// from it; on failure both were tried. See SolveOptions::retry_alternate_profile.
+    /// from it; on failure both were tried. Also set on a solve that came from the star-cores
+    /// fallback's raised threshold (fields below 10°). See SolveOptions::retry_alternate_profile.
     pub extraction_retried: bool,
     /// Median axis ratio of the brightest quarter of centroids (see
     /// [`median_elongation`]): a star-shape diagnostic that separates "stars trailed
@@ -160,6 +161,11 @@ pub struct SolveOutcome {
     /// reaches 1° without it). None for frames and files without a position.
     #[serde(default)]
     pub observer: Option<crate::Observer>,
+    /// The solution came from the frame with its lit foreground masked
+    /// (`SolveOptions::sky_mask`): `centroids` are that frame's detections, in the same pixel
+    /// coordinates as the frame given. False when the solve failed.
+    #[serde(default)]
+    pub sky_masked: bool,
 }
 
 /// Axis ratio √(λmax/λmin) from the extraction's second-moment covariance.

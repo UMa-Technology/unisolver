@@ -2831,8 +2831,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SolveOptionsDto dco_decode_solve_options_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 18)
-      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
+    if (arr.length != 19)
+      throw Exception('unexpected arr length: expect 19 but see ${arr.length}');
     return SolveOptionsDto(
       fovEstimateDeg: dco_decode_f_32(arr[0]),
       fovMaxErrorDeg: dco_decode_opt_box_autoadd_f_32(arr[1]),
@@ -2852,6 +2852,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pointingHint: dco_decode_opt_box_autoadd_pointing_hint_dto(arr[15]),
       narrowBlind: dco_decode_bool(arr[16]),
       narrowFallbackMs: dco_decode_opt_box_autoadd_u_32(arr[17]),
+      strictFov: dco_decode_bool(arr[18]),
     );
   }
 
@@ -4596,6 +4597,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     var var_narrowBlind = sse_decode_bool(deserializer);
     var var_narrowFallbackMs = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_strictFov = sse_decode_bool(deserializer);
     return SolveOptionsDto(
       fovEstimateDeg: var_fovEstimateDeg,
       fovMaxErrorDeg: var_fovMaxErrorDeg,
@@ -4615,6 +4617,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       pointingHint: var_pointingHint,
       narrowBlind: var_narrowBlind,
       narrowFallbackMs: var_narrowFallbackMs,
+      strictFov: var_strictFov,
     );
   }
 
@@ -6236,6 +6239,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_pointing_hint_dto(self.pointingHint, serializer);
     sse_encode_bool(self.narrowBlind, serializer);
     sse_encode_opt_box_autoadd_u_32(self.narrowFallbackMs, serializer);
+    sse_encode_bool(self.strictFov, serializer);
   }
 
   @protected

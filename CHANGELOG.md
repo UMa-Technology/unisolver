@@ -6,9 +6,10 @@
    The FITS reader runs on fitsio-pure (pure Rust, Apache-2.0), so frames whose image sits in
    an extension, RICE/GZIP/HCOMPRESS/PLIO tile-compressed frames (`fpack` output) and BITPIX
    32, 64 and −64 now load where they were refused. Every frame that loaded before decodes to
-   the same pixels, bit for bit, at the same speed (6248×4176 16-bit: 41 ms, as before). String
-   values holding a `/` are no longer cut there (`INSTRUME = 'ZWO ASI2600MM Pro/2'`,
-   `DATE-OBS = '13/03/95'`).
+   the same pixels, bit for bit (a 6248×4176 16-bit frame takes 40 ms instead of 33). String
+   values holding a `/` are no longer cut there (`INSTRUME = 'CAM A/2'`,
+   `DATE-OBS = '13/03/95'`). A tile-compressed frame whose header claims more than 400 million
+   pixels, all planes counted, is refused before anything is decoded.
 
 ## 2026-12-26 — v0.7.7
 

@@ -9,6 +9,10 @@ use fitsio_pure::header::Card;
 use fitsio_pure::image::{read_image_data, ImageData};
 use fitsio_pure::value::Value;
 
+/// Most pixels, all planes counted, decoded from a tile-compressed image. Its size is only a
+/// header claim: unlike an uncompressed image, the file's length does not bound it.
+const MAX_COMPRESSED_PIXELS: usize = 400_000_000;
+
 pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
     if bytes.len() < 2880 || &bytes[0..6] != b"SIMPLE" {
         return Err(CoreError::InvalidInput(
@@ -60,6 +64,13 @@ pub fn read_fits_bytes(bytes: &[u8]) -> Result<(Frame, ImageMeta)> {
     let bscale = cards.image_f("BSCALE").unwrap_or(1.0);
 
     let n = width as usize * height as usize;
+    if matches!(hdu.info, HduInfo::CompressedImage { .. })
+        && n.saturating_mul(planes) > MAX_COMPRESSED_PIXELS
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "FITS image too large: {width}x{height}x{planes}"
+        )));
+    }
     let raw = read_image_data(bytes, hdu)
         .map_err(|e| CoreError::InvalidInput(format!("bad FITS image data: {e}")))?;
     let bitpix = match &raw {
@@ -480,5 +491,45 @@ mod tests {
         assert_eq!(frame.to_luma_f32().unwrap(), vec![-5.0, 100_000.0]);
         assert_eq!(meta.bit_depth, 32);
         assert_eq!(meta.exposure_s, Some(30.0));
+    }
+
+    /// A 64×64 RICE frame whose header is rewritten to claim `naxes`
+    fn compressed_claiming(naxes: &[usize]) -> Vec<u8> {
+        use fitsio_pure::compress::{compress_image_hdu, TileCompression};
+        let mut real = naxes.to_vec();
+        real[..2].fill(64);
+        let pixels: Vec<i16> = (0..real.iter().product::<usize>())
+            .map(|i| (i % 251) as i16)
+            .collect();
+        let mut f = synth_fits(8, 0, 0, &[], vec![]);
+        f[160..240].copy_from_slice(format!("{:<80}", "NAXIS   =                    0").as_bytes());
+        f.extend(compress_image_hdu(&real, &pixels, &TileCompression::rice(), &[]).unwrap());
+        for (i, n) in naxes.iter().enumerate() {
+            let key = format!("ZNAXIS{} ", i + 1);
+            let at = f
+                .chunks(80)
+                .position(|c| c.starts_with(key.as_bytes()))
+                .unwrap()
+                * 80;
+            f[at..at + 80].copy_from_slice(format!("{:<80}", format!("{key}= {n:>20}")).as_bytes());
+        }
+        f
+    }
+
+    #[test]
+    fn compressed_header_claiming_a_huge_image_is_an_error() {
+        let (frame, _) = read_fits_bytes(&compressed_claiming(&[64, 64])).unwrap();
+        assert_eq!(frame.to_luma_f32().unwrap()[..3], [0.0, 1.0, 2.0]);
+        // The last one is only over the limit with its three planes counted
+        for naxes in [
+            &[1_000_000, 1_000_000][..],
+            &[20_001, 20_000],
+            &[12_000, 12_000, 3],
+        ] {
+            match read_fits_bytes(&compressed_claiming(naxes)) {
+                Err(CoreError::InvalidInput(e)) => assert!(e.contains("too large"), "{e}"),
+                other => panic!("{naxes:?}: {:?}", other.map(|_| ())),
+            }
+        }
     }
 }

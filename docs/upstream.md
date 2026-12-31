@@ -56,6 +56,8 @@ Describe a new patch in the queue's README.
 cargo xtask upstream --name tetra3 sync <tag>
 ```
 
+Assessments of releases not taken: [tetra3rs v0.14.1 – v0.16.0](upstream-tetra3-0.16.md).
+
 A sync is a reviewed change, never automatic. tetra3's patch 0003 replaces the pattern-table
 container, so a release can change solver behavior or the database format. Before committing, go
 through the checklist the command prints: the `!!` entries, the "Sync history" line in the queue's

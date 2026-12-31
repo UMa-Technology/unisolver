@@ -20,8 +20,16 @@ pub use route::NARROW_MAX_FOV_DEG;
 pub const BLIND_MIN_MATCHES: usize = 12;
 /// Matches a hinted solution must keep after our own check
 pub const HINTED_MIN_MATCHES: usize = 8;
-/// Highest accepted chance-match probability (tetra3's `match_threshold`)
+/// Highest accepted chance-match probability of a blind solution (tetra3's `match_threshold`)
 pub const MAX_MISMATCH_PROB: f64 = 1e-5;
+/// Highest accepted chance-match probability of a hinted solution. `prob` is the chance that
+/// one given pose matches as well, but the hinted search ranks thousands of triangle poses in
+/// every FOV-sized window of its circle, of both parities and across the scale tolerance, and
+/// keeps the best. When the field lies outside the circle that best is a chance alignment of
+/// 8–11 stars at 5e-11 to 2e-6, and 1e-5 accepted it: hinted 0.5–2° off, 34 of 576 solves of
+/// twelve 0.18° survey frames came out elsewhere. Their true solutions score 3e-15 or less,
+/// eight matches included (sparse fields have few catalog stars to match by chance).
+pub const HINTED_MAX_MISMATCH_PROB: f64 = 1e-12;
 
 /// Index schema 1: disc radius (degrees) and magnitude cap of each tier
 const SCHEMA1_TIERS: [(f64, f32); 8] = [
@@ -193,8 +201,9 @@ impl NarrowEngine {
         let dims = (width, height);
         let catalog: &(dyn StarCatalog + Sync) = &*self.catalog;
         // unisolver-starmatch's solution, kept when our own check finds `floor` matches or more
-        let accept = |sol: unisolver_starmatch::solve::Solution, floor: usize| {
-            self.geometry(&sol, centroids, width, height, floor)
+        // at a chance probability of `max_prob` or less
+        let accept = |sol: unisolver_starmatch::solve::Solution, floor: usize, max_prob: f64| {
+            self.geometry(&sol, centroids, width, height, floor, max_prob)
                 .ok_or(SolveStatus::NoMatch)
         };
 
@@ -215,7 +224,7 @@ impl NarrowEngine {
                 dims,
                 req.deadline,
             ) {
-                Ok(sol) => accept(sol, BLIND_MIN_MATCHES),
+                Ok(sol) => accept(sol, BLIND_MIN_MATCHES, MAX_MISMATCH_PROB),
                 Err(unisolver_starmatch::Error::Timeout) => Err(SolveStatus::Timeout),
                 Err(_) => Err(SolveStatus::NoMatch),
             }
@@ -242,8 +251,9 @@ impl NarrowEngine {
                 };
                 // A field near the hint is found in tens of milliseconds; one further away
                 // makes the search scan its whole radius, and one outside it can yield a wrong
-                // fit. So the hint gets part of the time, its result is checked, and anything
-                // short of a checked solution leaves the rest to the blind search.
+                // fit, which the stricter probability turns away. So the hint gets part of the
+                // time, its result is checked, and anything short of a checked solution leaves
+                // the rest to the blind search.
                 let phase = hinted_phase_end(Instant::now(), req.deadline);
                 let hinted = unisolver_starmatch::solve::solve_until(
                     &stars,
@@ -253,7 +263,7 @@ impl NarrowEngine {
                     Some(phase),
                 )
                 .map_err(|_| SolveStatus::NoMatch)
-                .and_then(|sol| accept(sol, HINTED_MIN_MATCHES));
+                .and_then(|sol| accept(sol, HINTED_MIN_MATCHES, HINTED_MAX_MISMATCH_PROB));
                 match hinted {
                     Ok(g) => Ok(g),
                     Err(_) if req.deadline.is_some_and(|d| Instant::now() >= d) => {
@@ -273,7 +283,7 @@ impl NarrowEngine {
     }
 
     /// The geometry of a unisolver-starmatch solution after our own check: None unless it keeps
-    /// `floor` matches at a low enough chance probability
+    /// `floor` matches at a chance probability of `max_prob` or less
     fn geometry(
         &self,
         sol: &unisolver_starmatch::solve::Solution,
@@ -281,10 +291,11 @@ impl NarrowEngine {
         width: u32,
         height: u32,
         floor: usize,
+        max_prob: f64,
     ) -> Option<SolvedGeometry> {
         let wcs = geometry::wcs_from_linear(&sol.wcs, width, height);
         let checked = verify::verify(&wcs, centroids, &*self.catalog);
-        if checked.matched.len() < floor || checked.prob > MAX_MISMATCH_PROB {
+        if checked.matched.len() < floor || checked.prob > max_prob {
             return None;
         }
         let (ra_deg, dec_deg) =

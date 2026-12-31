@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+1. **A narrow frame given a pointing that misses it is refused, not solved somewhere else.**
+   The narrow-field engine's hinted search ranks thousands of triangle poses in every FOV-sized
+   window of its circle, of both parities and across the FOV tolerance, and keeps the best.
+   When the field lies outside the circle that best is a chance alignment of 8–11 stars, and
+   the engine's own check, which accepted a chance probability of 1e-5 as for a single pose,
+   let it through. Thanks to Fluorine Zhu, who found it on the central 0.18° of a DSS2 survey
+   frame at RA 305°, Dec +40°: pointed at Dec +41°, it solved 1.04° off, mirrored, with 10
+   matches at 2.8e-9. A hinted solution now needs a chance probability of 1e-12 or less (a
+   blind one still 1e-5 with its twelve matches); anything else goes to the blind search as
+   before, which solves the frame right or refuses it. That frame now returns NoMatch, and a
+   regression test keeps it and an eight-star field from the same survey (`testdata/narrow`).
+   It was not that frame alone. Twelve such 0.18° frames, pointed 0.5°, 1° and 2° off in eight
+   directions with a radius of 0.18° and 0.5° (576 solves), came out elsewhere 34 times (prob
+   5e-11 to 2e-6, 8–11 matches); now none does, and 128 solve right instead of 124. Pointed a
+   quarter of the field off, all twelve still solve with the same matches, the two sparsest
+   with eight at 1e-15 and 3e-15. On the package's simulated frames, hinted solves at 0.18–0.6°
+   are unchanged (191 of 200 at 0.18°, all at 0.25–0.6°, true solutions at 7e-31 or less,
+   medians 24–60 ms as before), and so are blind solves at 0.4–3.1°. A frame pointed 1° off
+   solved as often as before (0.18°: 98 of 200, against 96) and never wrong, before or after.
+   The cost falls on frames whose pointing misses: where the hinted search used to return a
+   wrong field it now leaves the time to the blind search, so the reported frame fails in 1.4 s
+   where it was solved wrong in 0.4 s.
+
 ## 2026-12-26 — v0.7.7
 
 1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up

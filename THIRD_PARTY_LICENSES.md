@@ -58,6 +58,13 @@ The databases are distributed under CC BY-SA 3.0 IGO. Apps that ship them must s
 "This work has made use of data from the European Space Agency (ESA) mission Gaia,
 processed by the Gaia Data Processing and Analysis Consortium (DPAC)."
 
+### Narrow-field test fixtures `testdata/narrow/` (tests only, not shipped)
+Star positions and magnitudes from the narrow-field package (Gaia DR3, CC BY-SA 3.0 IGO; the
+attribution above applies), and star centroids measured on Digitized Sky Survey cutouts
+(DSS2 Red, via CDS HiPS2FITS). "The Digitized Sky Surveys were produced at the Space
+Telescope Science Institute under U.S. Government grant NAG W-2166." The survey images
+themselves are not included.
+
 ### DSO catalog `unisolver_dso.bin` (derived from OpenNGC)
 Source: OpenNGC (https://github.com/mattiaverga/OpenNGC), CC BY-SA 4.0, including its
 hand-drawn outlines of extended objects, plus curated Chinese common names. The catalog is

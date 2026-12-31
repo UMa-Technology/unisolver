@@ -61,5 +61,9 @@ name = "narrow_test"
 required-features = ["narrow"]
 
 [[test]]
+name = "narrow_dss2_test"
+required-features = ["narrow"]
+
+[[test]]
 name = "pool_narrow_test"
 required-features = ["narrow"]

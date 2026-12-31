@@ -1012,7 +1012,9 @@ and `stellarium` when you ship the names pack. The example app lists them all un
     in ten at 0.3°, the failures far from the Milky Way; with a pointing within a third of the
     field, 95% solved at 0.18° and all of them at 0.25–0.6°. Pass `pointingHint` (C:
     `pointing_hint`) with the mount's RA/Dec, or keep RA/Dec in the FITS/XISF header, which
-    pool file entries read.
+    pool file entries read. A pointing that misses the field (farther off than its radius,
+    one FOV by default) does not yield a solution elsewhere: the engine then solves blind
+    within the remaining time, and fails when that does not find the field.
 11. **A lit foreground**: trees, buildings or equipment lit by streetlights or windows can
     outshine the stars of a light-polluted sky. Blind wide-field solves spread their centroids
     over the frame (§1.3), which copes with a foreground in part of the frame; one that

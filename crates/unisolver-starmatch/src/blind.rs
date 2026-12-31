@@ -115,6 +115,14 @@ const ANCHORS_PER_CHECK: usize = 64;
 /// engages the rank-robust fallback ([`coarse_match_count`] projects
 /// zero or one for random descriptor collisions).
 const RR_VERIFY_COARSE_FLOOR: usize = 10;
+/// Largest residual, in pixels, at which a field verified from its quad's own
+/// solution is kept without the triangle search. A quad fixes the affine near
+/// itself; extrapolated over a wide frame its scale and rotation errors can put
+/// the edges past the match radius, and the refit then settles on the stars
+/// near the quad: on simulated 3000 px frames 13–15 of 42 at 1.8–1.9 px, where
+/// the triangle search matches all 42 at 0.7 px. Above this the triangle search
+/// runs as it did before the quad path.
+const COARSE_MAX_RMS_PX: f64 = 1.0;
 /// A region with at least this many votes, and [`STANDOUT_RATIO`] times
 /// the next region's, is verified before the others are scored. A field
 /// that solves gets tens or hundreds of votes against a handful for the
@@ -1104,6 +1112,7 @@ fn solve_blind_with_global_ladder(
                 stars, catalog, coarse_wcs, &hint, dimensions, limits,
             )
             .ok()
+            .filter(|solution| solution.rms_arcsec < COARSE_MAX_RMS_PX * scale)
             .and_then(|solution| accepted(solution, scale, fields))
             {
                 return Some(solution);

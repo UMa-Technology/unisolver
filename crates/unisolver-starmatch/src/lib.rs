@@ -11,13 +11,16 @@
 //! seiza's layouts under unisolver's own headers.
 
 pub mod blind;
+mod cancel;
 pub mod catalog;
 pub mod detect;
 pub mod solve;
 pub mod wcs;
 
+pub use cancel::CancelSignal;
 pub use detect::DetectedStar;
-pub use wcs::{FitsCardValue, Sip, Wcs};
+pub use solve::SolveLimits;
+pub use wcs::{FitsCardValue, Sip, Wcs, image_center};
 
 /// What [`blind::BlindIndex::build`] writes: the same inputs give the same bytes for the same
 /// value (here seiza 0.19.2's builder output with unisolver's index header). Package reports
@@ -32,9 +35,7 @@ pub enum Error {
     Solve(String),
     #[error("solve timed out")]
     Timeout,
-}
-
-/// Whether an optional solve deadline has passed.
-pub(crate) fn deadline_passed(deadline: Option<std::time::Instant>) -> bool {
-    deadline.is_some_and(|d| std::time::Instant::now() >= d)
+    /// The caller asked a solve to stop through a [`CancelSignal`].
+    #[error("cancelled by the caller")]
+    Cancelled,
 }

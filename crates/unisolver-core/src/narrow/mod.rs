@@ -248,6 +248,9 @@ impl NarrowEngine {
                     scale_arcsec_px: scale_of(fov_deg, width),
                     scale_tolerance: fov_tolerance,
                     sip_order: 0,
+                    // Our own check below decides: starmatch's search-wide probability scores
+                    // a real eight-match field at 1e-3 to 5e-3, past its own hinted limit
+                    max_false_match_probability: 1.0,
                 };
                 // A field near the hint is found in tens of milliseconds; one further away
                 // makes the search scan its whole radius, and one outside it can yield a wrong

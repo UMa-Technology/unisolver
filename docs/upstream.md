@@ -64,7 +64,9 @@ through the checklist the command prints: the `!!` entries, the "Sync history" l
 README, and a CHANGELOG entry. Commit as `chore(<name>): sync to <tag>`.
 
 The narrow-field engine's matching core was ported from seiza into `crates/unisolver-starmatch`
-(see that crate's documentation); it is our own code and does not follow seiza releases.
+(see that crate's documentation); it is our own code and does not follow seiza releases. Upstream
+solver changes worth having are ported by hand, one commit each, and listed in the crate
+documentation.
 
 ## Rules
 

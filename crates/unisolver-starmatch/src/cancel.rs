@@ -1,3 +1,5 @@
+// Derived from seiza v0.32.0 (https://github.com/theatrus/seiza), Copyright Yann Ramin,
+// Apache-2.0. Changed for unisolver: see the crate documentation.
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

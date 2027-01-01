@@ -10,9 +10,10 @@ MIT AND Apache-2.0. Copyright the tetra3rs authors (Steven Michael) and the upst
 tetra3 / cedar-solve authors (Gustav Pettersson / ESA, Steven Rosenthal).
 Full text: `third_party/tetra3/LICENSE`. Local changes: `third_party/tetra3-patches/` (see `docs/upstream.md`).
 
-### seiza v0.19.2 — ported into `crates/unisolver-starmatch`
+### seiza v0.19.2, with solver changes through v0.40.0 — ported into `crates/unisolver-starmatch`
 Apache-2.0. Copyright Yann Ramin. `unisolver-starmatch` is derived from seiza's blind index,
-hinted solver, star tile and WCS modules, changed for unisolver (see the crate documentation),
+hinted solver, star tile and WCS modules, with later upstream solver changes ported by hand,
+changed for unisolver (see the crate documentation),
 and stays under Apache-2.0. Full text: `crates/unisolver-starmatch/LICENSE`.
 Compiled into the desktop builds (macOS, Windows, Linux) of the C library and the Flutter
 plugin; not into the iOS or Android builds.

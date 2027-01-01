@@ -6,7 +6,13 @@
 //! licensed under the Apache License 2.0 (see `LICENSE`). Changes for unisolver: only the
 //! modules above are kept (no star detection, object catalogs or data paths), and solves take
 //! optional deadlines (`solve_until`, `solve_blind_until`, [`Error::Timeout`]) that the blind
-//! search also checks while it enumerates patterns. File formats: blind indexes
+//! search also checks while it enumerates patterns. Later upstream solver changes ported by hand
+//! (seiza pull requests): the search-wide false-match probability (#275, with the hinted limit a
+//! [`solve::SolveHint`] field), stopping a blind batch at its first verified hypothesis (#317),
+//! the refit against every catalog star (#321), verifying blind fields from their quad's
+//! solution (#323, kept only when the refit is under a pixel), ending the blind search early on
+//! a standout field (#326) and binary-search matching (#327); none changes the file formats or
+//! the index bytes. File formats: blind indexes
 //! ([`blind::INDEX_MAGIC`], `UNIBLIX1`) and star tiles ([`catalog::TILE_MAGIC`], `UNISTAR1`),
 //! seiza's layouts under unisolver's own headers.
 

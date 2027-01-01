@@ -25,6 +25,27 @@
    wrong field it now leaves the time to the blind search, so the reported frame fails in 1.4 s
    where it was solved wrong in 0.4 s.
 
+2. **Narrow blind solves take milliseconds, with upstream seiza's later solver work.** The
+   narrow-field engine's matcher (`unisolver-starmatch`, derived from seiza 0.19.2) gains six
+   changes from seiza 0.32–0.40, one commit each: every solution carries the chance that a wrong
+   field matches as well across the whole search (#275); a blind batch stops at its first
+   verified field (#317); accepted solutions are refitted against every catalog star in the
+   frame (#321); blind fields are verified from their quad's own solution before any triangle
+   search (#323); a field that stands out ends the search early (#326); and matching finds
+   nearest detections by binary search (#327). Two departures: the search-wide probability
+   scores a real eight-match field at 1e-3 to 5e-3, past seiza's hinted limit of 1e-3, so that
+   limit is now a `SolveHint` field the engine sets to 1.0 and the engine's own check (1e-12,
+   entry 1) still decides; and a field verified from its quad is kept only when the refit's
+   residual is under a pixel, since on 3000 px frames the quad's fit drifted past the match
+   radius at the edges and settled on 13–15 of 42 stars, which the engine then refused. On the
+   package's simulated frames (`ops verify NP --set synth`), blind medians at 0.25–3.1° fall
+   from 78–120 ms to 1–11 ms on clean and realistic frames, and at 0.4–3.1° from 75–129 ms to
+   69–82 ms on hard ones; 2,341 of 2,700 blind frames solve against 2,335, never wrong (the
+   0.4° hard row loses one, 34 of 50 against 35; a per-frame rerun solves 36); hinted solves are
+   unchanged (191 of 200 at 0.18°, all at 0.25–0.6°). The file formats and the index bytes are
+   unchanged, so installed packages keep working. The two DSS2 frames of entry 1 solve with
+   the same matches; the denser one's residual falls from 1.55″ to 1.48″.
+
 ## 2026-12-26 — v0.7.7
 
 1. **The star-cores fallback tries its steps on several threads.** Each threshold's attempts (up

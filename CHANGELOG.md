@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2027-01-01 — v0.7.8
+
 1. **A narrow frame given a pointing that misses it is refused, not solved somewhere else.**
    The narrow-field engine's hinted search ranks thousands of triangle poses in every FOV-sized
    window of its circle, of both parities and across the FOV tolerance, and keeps the best.

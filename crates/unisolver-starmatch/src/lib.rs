@@ -11,8 +11,8 @@
 //! [`solve::SolveHint`] field), stopping a blind batch at its first verified hypothesis (#317),
 //! the refit against every catalog star (#321), verifying blind fields from their quad's
 //! solution (#323, kept only when the refit is under a pixel), ending the blind search early on
-//! a standout field (#326) and binary-search matching (#327); none changes the file formats or
-//! the index bytes. File formats: blind indexes
+//! a standout field (#326), binary-search matching (#327) and the hinted search's windows and
+//! inlier counts in parallel (#318); none changes the file formats or the index bytes. File formats: blind indexes
 //! ([`blind::INDEX_MAGIC`], `UNIBLIX1`) and star tiles ([`catalog::TILE_MAGIC`], `UNISTAR1`),
 //! seiza's layouts under unisolver's own headers.
 
